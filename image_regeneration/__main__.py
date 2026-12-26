@@ -31,6 +31,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         prog="python -m image_regeneration",
         description="Rebuild a target picture out of tinted, overlapping blocks.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        allow_abbrev=False,  # a shortened --resume would get past the check below
     )
     parser.add_argument("-o", "--output", type=Path, required=True, help="PNG or SVG file to write")
     parser.add_argument(
@@ -111,7 +112,11 @@ def _check_output(output: Path, inputs: list[Path]) -> None:
     """Raise InputError for an output that cannot be saved, before a long run is wasted."""
     try:
         # samefile also catches the same name in another case, which macOS treats as one file.
-        if output.exists() and any(output.samefile(path) for path in inputs):
+        if output.exists() and any(
+            # The originals of a resumed run may be gone.
+            path.exists() and output.samefile(path)
+            for path in inputs
+        ):
             raise InputError(f"Output would overwrite an input image: {output}")
         if output.is_dir():
             raise InputError(f"Cannot write {output}: it is a folder")
@@ -158,7 +163,10 @@ def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
         genes = run.stop()
         if genes is None:
             raise
-        logger.info("Stopped early, saving the best picture so far. --resume continues this run")
+        logger.info(
+            "Stopped early, saving the best picture so far%s",
+            ". --resume continues this run" if run.saved else "",
+        )
         return genes, False
     finally:
         run.stop()
@@ -166,8 +174,8 @@ def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
 
 def _load_inputs(
     args: argparse.Namespace,
-) -> tuple[Settings, CpuRenderer, list[tuple[str, bytes]]]:
-    """Return a new run's settings, renderer and original block files."""
+) -> tuple[Settings, CpuRenderer, Path, list[tuple[Path, bytes]]]:
+    """Return the parts of a Checkpoint that a new run has from the start."""
     settings = Settings(
         block_count=args.block_count,
         resolution=args.resolution,
@@ -184,7 +192,12 @@ def _load_inputs(
     renderer = CpuRenderer(
         load_target(args.target, settings.resolution), load_blocks(args.blocks)
     )
-    return settings, renderer, [(path.name, path.read_bytes()) for path in args.blocks]
+    return (
+        settings,
+        renderer,
+        args.target.absolute(),
+        [(path.absolute(), path.read_bytes()) for path in args.blocks],
+    )
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -193,13 +206,13 @@ def _run(args: argparse.Namespace) -> int:
     if output_type not in (".png", ".svg"):
         raise InputError(f"Output must be a .png or .svg file, got {args.output}")
     resume = "resume" in args
-    settings, renderer, block_files, state = (
+    settings, renderer, target_path, block_files, state = (
         checkpoint.load() if resume else (*_load_inputs(args), None)
     )
     output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
-    _check_output(args.output, [] if resume else [args.target, *args.blocks])
+    _check_output(args.output, [target_path, *(path for path, _ in block_files)])
     if output_type == ".png":
         svg_blocks = []
     elif resume:
@@ -211,7 +224,12 @@ def _run(args: argparse.Namespace) -> int:
         logger.info(
             "Resuming at generation %d of %d", state.history[-1].generation, settings.generations
         )
-    run = Run(settings, renderer, state, partial(checkpoint.save, settings, renderer, block_files))
+    run = Run(
+        settings,
+        renderer,
+        state,
+        partial(checkpoint.save, settings, renderer, target_path, block_files),
+    )
     genes, failed = _evolve(run, settings.generations)
     if output_type == ".svg":
         save_svg(renderer, svg_blocks, genes, output_size, args.output)

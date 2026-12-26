@@ -31,7 +31,8 @@ class Checkpoint(NamedTuple):
 
     settings: Settings
     renderer: CpuRenderer
-    block_files: Sequence[tuple[str, bytes]]  # name and content of each original block image
+    target_path: Path  # where the target was, absolute like the paths of the blocks
+    block_files: Sequence[tuple[Path, bytes]]  # each original block image and its content
     state: RunState
 
 
@@ -48,7 +49,8 @@ def checkpoint_path() -> Path:
 def save(
     settings: Settings,
     renderer: CpuRenderer,
-    block_files: Sequence[tuple[str, bytes]],
+    target_path: Path,
+    block_files: Sequence[tuple[Path, bytes]],
     state: RunState,
 ) -> None:
     """Replace the checkpoint. If this fails or is cut short, the previous one stays intact."""
@@ -56,7 +58,8 @@ def save(
         "version": VERSION,
         "settings": asdict(settings),
         "texture_levels": len(renderer.blocks),
-        "block_names": [name for name, _ in block_files],
+        "target_path": str(target_path),
+        "block_paths": [str(path) for path, _ in block_files],
         "goal": state.goal,
         "elapsed": state.elapsed,
         "generations": [island.generation for island in state.islands],
@@ -124,17 +127,18 @@ def load() -> Checkpoint:
     )
 
 
-def svg_blocks(block_files: Sequence[tuple[str, bytes]]) -> list[SvgBlock]:
+def svg_blocks(block_files: Sequence[tuple[Path, bytes]]) -> list[SvgBlock]:
     """Return `load_svg_blocks` of a checkpoint's block files."""
+    blocks = []
     with tempfile.TemporaryDirectory() as folder:
-        paths = []
-        for index, (name, content) in enumerate(block_files):
-            # Files from different folders can share a name.
-            path = Path(folder, str(index), name)
-            path.parent.mkdir()
-            path.write_bytes(content)
-            paths.append(path)
-        return load_svg_blocks(paths)
+        for original, content in block_files:
+            copy = Path(folder, original.name)
+            copy.write_bytes(content)
+            try:
+                blocks += load_svg_blocks([copy])
+            except InputError as error:
+                raise InputError(str(error).replace(str(copy), str(original))) from error
+    return blocks
 
 
 def _checkpoint(details: dict, arrays: np.lib.npyio.NpzFile) -> Checkpoint:
@@ -151,9 +155,10 @@ def _checkpoint(details: dict, arrays: np.lib.npyio.NpzFile) -> Checkpoint:
             arrays["target"].astype(np.float32) / 255,
             tuple(arrays[f"textures{level}"] for level in range(details["texture_levels"])),
         ),
+        Path(details["target_path"]),
         [
-            (name, arrays[f"block_file{index}"].tobytes())
-            for index, name in enumerate(details["block_names"])
+            (Path(path), arrays[f"block_file{index}"].tobytes())
+            for index, path in enumerate(details["block_paths"])
         ],
         RunState(
             details["goal"],

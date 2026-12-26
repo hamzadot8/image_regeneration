@@ -100,6 +100,7 @@ class Run:
         # Best individuals at up to MAX_HISTORY moments, spread evenly over the generations so
         # far. Any thread may read it: it is replaced, never changed.
         self.history: tuple[HistoryPoint, ...] = state.history if state else ()
+        self.saved = state is not None  # whether there is a checkpoint of this run
         self._settings = settings
         self._renderer = renderer
         self._rngs = np.random.default_rng(settings.seed).spawn(settings.islands)
@@ -365,6 +366,7 @@ class Run:
             try:
                 self._save(state)
                 saved = moment
+                self.saved = True
             except Exception as error:
                 logger.warning("Could not save the run for resuming: %s", error)
 

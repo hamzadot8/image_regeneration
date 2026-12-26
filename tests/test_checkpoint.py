@@ -27,7 +27,7 @@ from image_regeneration.renderers import CpuRenderer
 SAMPLES = Path(__file__).parent.parent / "samples"
 LANDSCAPE = SAMPLES / "landscape.svg"
 BLOCKS = sorted((SAMPLES / "blocks").glob("*.svg"))
-BLOCK_FILES = [(path.name, path.read_bytes()) for path in BLOCKS]
+BLOCK_FILES = [(path, path.read_bytes()) for path in BLOCKS]
 # Stages end at generations 1280 and 1900, both between migrations.
 SETTINGS = Settings(
     block_count=80, resolution=400, islands=4, generations=2000, migration_interval=300, seed=3
@@ -98,7 +98,7 @@ def test_resuming_gives_the_same_picture(
 ) -> None:
     whole, states = recorded
     state = next(state for state in states if matches(generations(state), state.goal))
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, state)
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, state)
     loaded = checkpoint.load()
     rest = Run(loaded.settings, loaded.renderer, loaded.state)
     update = finish(rest)
@@ -113,9 +113,10 @@ def test_everything_is_restored(
 ) -> None:
     state = recorded[1][len(recorded[1]) // 2]
     settings = dataclasses.replace(SETTINGS, colors_from_target=False, min_block_px=2.5)
-    checkpoint.save(settings, renderer, BLOCK_FILES, state)
+    checkpoint.save(settings, renderer, LANDSCAPE, BLOCK_FILES, state)
     loaded = checkpoint.load()
     assert loaded.settings == settings
+    assert loaded.target_path == LANDSCAPE
     assert loaded.block_files == BLOCK_FILES
     assert loaded.renderer.target.dtype == np.float32
     assert np.array_equal(loaded.renderer.target, renderer.target)
@@ -178,7 +179,7 @@ def test_a_failed_save_keeps_the_run_and_the_previous_file(
     data_folder: Path,
 ) -> None:
     whole, states = recorded
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, states[0])
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[0])
     before = checkpoint.checkpoint_path().read_bytes()
 
     def fill_disk(file: object, **arrays: object) -> None:
@@ -188,7 +189,7 @@ def test_a_failed_save_keeps_the_run_and_the_previous_file(
     monkeypatch.setattr(np, "savez", fill_disk)
     monkeypatch.setattr(islands, "SAVE_SECONDS", 0.05)
     update = finish(
-        Run(SETTINGS, renderer, save=partial(checkpoint.save, SETTINGS, renderer, BLOCK_FILES))
+        Run(SETTINGS, renderer, save=partial(checkpoint.save, SETTINGS, renderer, LANDSCAPE, BLOCK_FILES))
     )
     assert update.error is None
     assert np.array_equal(update.genes, whole.genes)
@@ -201,7 +202,7 @@ def test_a_killed_save_leaves_the_previous_file(
     renderer: CpuRenderer, recorded: tuple[Update, list[RunState]], data_folder: Path
 ) -> None:
     states = recorded[1]
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, states[0])
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[0])
     process = subprocess.Popen(
         [
             *(sys.executable, "-c"),
@@ -221,7 +222,7 @@ def test_a_killed_save_leaves_the_previous_file(
     process.communicate()
     assert generations(checkpoint.load().state) == generations(states[0])
     # Whatever was left behind does not get in the way.
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, states[-1])
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[-1])
     assert generations(checkpoint.load().state) == generations(states[-1])
     assert not unfinished.exists()
 
@@ -236,7 +237,7 @@ def test_a_missing_or_unreadable_file(data_folder: Path) -> None:
 
 
 def test_a_damaged_file(renderer: CpuRenderer, recorded: tuple[Update, list[RunState]]) -> None:
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, recorded[1][-1])
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, recorded[1][-1])
     path = checkpoint.checkpoint_path()
     whole = path.read_bytes()
     middle = len(whole) // 2
@@ -271,7 +272,7 @@ def test_an_incompatible_file(
     recorded: tuple[Update, list[RunState]],
     change: dict[str, object],
 ) -> None:
-    checkpoint.save(SETTINGS, renderer, BLOCK_FILES, recorded[1][-1])
+    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, recorded[1][-1])
     path = checkpoint.checkpoint_path()
     with np.load(path) as file:
         arrays = dict(file)
@@ -322,13 +323,67 @@ def test_ctrl_c_and_resume_match_an_uninterrupted_run(tmp_path: Path) -> None:
     signal.signal(signal.SIGINT, previous)
     process.stderr.readline()
     process.send_signal(signal.SIGINT)
-    assert "--resume continues this run" in process.communicate(timeout=30)[1]
+    assert "Stopped early" in process.communicate(timeout=30)[1]
     assert process.returncode == 0
     assert max(generations(checkpoint.load().state)) < 30_000
 
     originals.rename(tmp_path / "moved")
     assert main(["--resume", "-o", str(rest)]) == 0
     assert rest.read_bytes() == whole.read_bytes() != half.read_bytes()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_ctrl_c_offers_to_resume_only_a_saved_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: bool
+) -> None:
+    caplog.set_level(logging.INFO)
+    save = checkpoint.save
+    pressed = False
+
+    def save_and_press_ctrl_c(*parts: object) -> None:
+        nonlocal pressed
+        if not fails:
+            save(*parts)
+        if not pressed:
+            pressed = True
+            os.kill(os.getpid(), signal.SIGINT)
+        if fails:
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(checkpoint, "save", save_and_press_ctrl_c)
+    monkeypatch.setattr(islands, "SAVE_SECONDS", 0.05)
+    options = f"--resolution 96 --block-count 80 --generations {10**9}".split()
+    output = tmp_path / "a.png"
+    # A shell's background job, which pytest may be, ignores Ctrl+C.
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        assert main([str(LANDSCAPE), *map(str, BLOCKS), "-o", str(output), *options]) == 0
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert output.exists()
+    assert "Stopped early" in caplog.text
+    assert ("--resume continues this run" in caplog.text) is not fails
+
+
+def test_resuming_does_not_overwrite_an_original(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    target, block = Path("photo.png"), Path("dot.png")
+    Image.new("RGB", (32, 24), "teal").save(target)
+    Image.new("RGB", (8, 8), "white").save(block)
+    options = "--resolution 32 --block-count 80 --generations 300".split()
+    assert main([str(target), str(block), "-o", "a.png", *options]) == 0
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    for original in (tmp_path / target, tmp_path / block):
+        before = original.read_bytes()
+        assert main(["--resume", "-o", str(original)]) == 1
+        assert original.read_bytes() == before
+    assert caplog.text.count("Output would overwrite an input image") == 2
+    (tmp_path / target).unlink()
+    assert main(["--resume", "-o", str(tmp_path / "a.png")]) == 0
 
 
 def test_resuming_a_finished_run_saves_its_picture_again(tmp_path: Path) -> None:
@@ -362,7 +417,7 @@ def test_resuming_exports_svg_from_the_stored_blocks(
     Image.new("RGB", (8, 8), "white").save(dot)
     assert main([str(LANDSCAPE), str(dot), "-o", str(tmp_path / "c.png"), *options]) == 0
     assert main(["--resume", "-o", str(second)]) == 1
-    assert "dot.png is not an SVG" in caplog.text
+    assert f"block {dot} is not an SVG" in caplog.text
 
 
 def test_resume_problems_on_the_command_line(
@@ -377,6 +432,10 @@ def test_resume_problems_on_the_command_line(
         with pytest.raises(SystemExit):
             main(["--resume", "-o", str(output), *extra])
         assert "unrecognized arguments" in capsys.readouterr().err
+    # A shortened option must not get past that check.
+    with pytest.raises(SystemExit):
+        main(["--resum", str(LANDSCAPE), str(BLOCKS[0]), "-o", str(output), "--seed", "5"])
+    assert "unrecognized arguments: --resum" in capsys.readouterr().err
     assert not output.exists()
 
 
