@@ -108,11 +108,14 @@ def main() -> None:
     )
     settings = Settings()
     logger.info("%s", settings)
-    logger.info("Load average %.1f. This takes about a minute.", os.getloadavg()[0])
+    logger.info("Load average %.1f. This takes under a minute.", os.getloadavg()[0])
     renderer = CpuRenderer(
         load_target(SAMPLES / "landscape.svg", settings.resolution),
         load_blocks(sorted((SAMPLES / "blocks").glob("*.svg"))),
     )
+    # Longer, or a faster Mac could reach the end of the run during the last measurement. The
+    # speed is that of a default run, because steps depend on the share of the run that is done.
+    settings = replace(settings, generations=10 * settings.generations)
     busiest = 0.0
     for size, start in _stage_starts(settings, renderer):
         for islands in (1, settings.islands):

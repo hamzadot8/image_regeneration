@@ -5,6 +5,7 @@ import re
 import pytest
 
 from image_regeneration import benchmark
+from image_regeneration.config import Settings
 
 
 def test_benchmark_reports_every_size_and_the_machine(
@@ -13,6 +14,8 @@ def test_benchmark_reports_every_size_and_the_machine(
     caplog.set_level("INFO")
     monkeypatch.setattr(benchmark, "WARM_UP", 50)
     monkeypatch.setattr(benchmark, "SECONDS", 2)
+    # So short that this Mac would finish it during a measurement, like a faster one would.
+    monkeypatch.setattr(benchmark, "Settings", lambda: Settings(generations=20_000))
     benchmark.main()
     speeds = re.findall(r"(\d+) px, (\d+) islands?: (\d+) generations/s", caplog.text)
     assert [speed[:2] for speed in speeds] == [
