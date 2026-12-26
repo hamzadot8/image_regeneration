@@ -37,13 +37,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--resolution",
         type=int,
         default=Settings.resolution,
-        help="longest side in pixels while evolving",
+        help="longest side in pixels in the final stage",
     )
     parser.add_argument(
         "--output-size",
         type=int,
         default=argparse.SUPPRESS,
-        help="longest side of the saved PNG in pixels (default: the size used while evolving)",
+        help="longest side of the saved PNG in pixels (default: the size of the final stage)",
     )
     parser.add_argument(
         "--generations", type=int, default=Settings.generations, help="length of the run"
@@ -58,7 +58,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="blocks changed in each mutated child",
     )
     parser.add_argument(
-        "--min-block-px", type=float, default=Settings.min_block_px, help="smallest block size"
+        "--min-block-px",
+        type=float,
+        default=Settings.min_block_px,
+        help="smallest block size, in pixels of the current stage",
     )
     parser.add_argument(
         "--max-block-fraction",
@@ -91,25 +94,26 @@ def _check_output(args: argparse.Namespace) -> None:
 
 
 def _evolve(island: Island) -> None:
-    """Run the island to the end, logging the best similarity every few seconds."""
+    """Run the island to the end, logging every few seconds and when the size changes."""
     total = island.settings.generations
 
     def log_progress() -> None:
         logger.info(
-            "Generation %d of %d: similarity %.1f%%",
+            "Generation %d of %d at %d px: similarity %.1f%%",
             island.generation,
             total,
+            max(island.renderer.target.shape[:2]),
             island.renderer.score(island.best[np.newaxis])[0] * 100,
         )
 
     log_progress()
-    logged = time.perf_counter()
+    logged, stage = time.perf_counter(), island.renderer
     batch = 1
     while island.generation < total:
         started = time.perf_counter()
-        if started - logged >= LOG_SECONDS:
+        if started - logged >= LOG_SECONDS or island.renderer is not stage:
             log_progress()
-            logged = started
+            logged, stage = started, island.renderer
         island.evolve(batch)
         elapsed = time.perf_counter() - started
         batch = min(2 * batch, int(batch * BATCH_SECONDS / elapsed) + 1)

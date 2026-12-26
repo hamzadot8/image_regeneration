@@ -90,12 +90,12 @@ Tests ship inside the slice they cover.
 ## Decisions
 
 - **Targets:** any picture, such as landscapes, faces or animals. No tuning for one kind.
-- **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 40%, 40% and 20% of the time.
+- **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 40%, 40% and 20% of the time. That is 64%, 31% and 5% of the generations: a generation of 4 individuals took 0.16, 0.34 and 0.97 ms at those sizes on one M2 Pro core. Stages at or above the final or target size are skipped, as are those where the smallest block would exceed the largest.
 - **Evolution:** 6 islands of 4 individuals, 2000 blocks, one gene mutated per child, 160,000 generations (about a minute on an M2 Pro). All adjustable.
 - **Selection:** a child replaces its own parent only if it scores better. Once per generation a tournament winner overwrites a weaker individual.
 - **Block size:** from 3 px at the current stage up to 12% of the longest side.
 - **Mutation step:** shrinks from 0.1 to 0.01 over the run.
-- **Crossover:** 5% of children in the small stages, off in the final large stage, where a crossover child costs almost a full redraw.
+- **Crossover:** 5% of children in the small stages, off in the final stage, where a crossover child costs almost a full redraw. A run with one stage has no crossover.
 - **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
 - **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
 - **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.

@@ -60,6 +60,13 @@ def load_target(path: Path, resolution: int) -> np.ndarray:
     return np.asarray(flat, np.float32) / 255
 
 
+def shrink(target: np.ndarray, size: int) -> np.ndarray:
+    """Return a target from `load_target` with a longest side of at most `size`."""
+    image = Image.fromarray((target * 255).round().astype(np.uint8))
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    return np.asarray(image, np.float32) / 255
+
+
 def _load_block(path: Path) -> np.ndarray:
     """Return a block as a square (TEXTURE_SIZE, TEXTURE_SIZE, 2) texture.
 

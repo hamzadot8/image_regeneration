@@ -1,4 +1,4 @@
-"""Tests for crossover, mutation, selection, partial redraws, reproducibility and export."""
+"""Tests for crossover, mutation, selection, stages, partial redraws, reproducibility and export."""
 
 import copy
 import re
@@ -36,6 +36,12 @@ BLOCKS = sorted((SAMPLES / "blocks").glob("*.svg"))
 def renderer() -> CpuRenderer:
     """Return a small landscape with the sample blocks."""
     return CpuRenderer(load_target(LANDSCAPE, 96), load_blocks(BLOCKS))
+
+
+@pytest.fixture(scope="module")
+def staged(renderer: CpuRenderer) -> CpuRenderer:
+    """Return the landscape at a size that is reached through every stage."""
+    return CpuRenderer(load_target(LANDSCAPE, 400), renderer.blocks)
 
 
 def island(renderer: CpuRenderer, seed: int = 0, **changes: float) -> Island:
@@ -137,6 +143,90 @@ def test_replaced_genes_follow_the_color_mode(renderer: CpuRenderer, from_target
     assert set(genes[:, BLOCK]) == set(range(len(BLOCKS)))
 
 
+def test_everyone_is_scored_again_at_each_stage(staged: CpuRenderer) -> None:
+    evolving = island(staged, generations=1000)
+    seen = []
+    for stop, size in ((640, 128), (950, 320), (1000, 400)):
+        height, width = evolving.renderer.target.shape[:2]
+        assert width == size
+        while evolving.generation < stop:
+            # The first scores of a stage and all later ones match a full redraw at its size.
+            pictures = evolving.renderer.render(evolving.population, width, height)
+            assert np.abs(evolving.canvases - pictures).max() < 1e-5
+            errors = ((pictures - evolving.renderer.target) ** 2).sum((1, 2, 3), dtype=np.float64)
+            assert evolving.errors == pytest.approx(errors, rel=1e-6)
+            before = evolving.errors.copy()
+            evolving.evolve(10)
+            if evolving.generation < stop:
+                assert (evolving.errors <= before).all()
+        seen.append(evolving.best)
+    assert evolving.renderer is staged
+    assert not np.array_equal(seen[0], seen[1]) and not np.array_equal(seen[1], seen[2])
+
+
+def test_stages_do_not_depend_on_how_a_run_is_split(staged: CpuRenderer) -> None:
+    whole, split = island(staged), island(staged)
+    whole.evolve(400)
+    for generations in (255, 1, 1, 143):
+        split.evolve(generations)
+    assert np.array_equal(whole.population, split.population)
+    assert np.array_equal(whole.errors, split.errors)
+
+
+@pytest.mark.parametrize(
+    ("resolution", "changes", "sizes"),
+    [
+        (96, {}, [96]),
+        (128, {}, [128]),
+        (200, {}, [128, 200]),
+        (320, {}, [128, 320]),
+        (400, {}, [128, 320, 400]),
+        # Blocks of 20 px do not fit under 12% of 128 px.
+        (400, {"min_block_px": 20}, [320, 400]),
+        # Too short to reach the end of a smaller stage.
+        (400, {"generations": 1}, [400]),
+    ],
+)
+def test_only_useful_stages_run(
+    staged: CpuRenderer, resolution: int, changes: dict[str, int], sizes: list[int]
+) -> None:
+    evolving = island(
+        CpuRenderer(load_target(LANDSCAPE, resolution), staged.blocks),
+        **{"resolution": 400, "block_count": 2, "generations": 100} | changes,
+    )
+    seen = [evolving.renderer.target.shape[1]]
+    while evolving.generation < evolving.settings.generations:
+        evolving.evolve(1)
+        seen.append(evolving.renderer.target.shape[1])
+    assert list(dict.fromkeys(seen)) == sizes
+
+
+def test_blocks_may_get_smaller_as_the_size_grows(staged: CpuRenderer) -> None:
+    evolving = island(staged, generations=4000)
+    for stop, size in ((2560, 128), (3800, 320), (4000, 400)):
+        evolving.evolve(stop - evolving.generation - 1)
+        scales = evolving.population[..., SCALE]
+        assert np.float32(3 / size) <= scales.min() and scales.max() <= np.float32(0.12)
+        evolving.evolve(1)
+    assert scales.min() < 3 / 128
+
+
+def test_crossover_is_off_in_the_final_stage(
+    staged: CpuRenderer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crossed = []
+    cross = engine._cross
+    # Uncompiled, so that it calls the counting function.
+    monkeypatch.setattr(engine, "_evolve", engine._evolve.py_func)
+    monkeypatch.setattr(engine, "_cross", lambda *args: (crossed.append(1), cross(*args)))
+    evolving = island(staged, generations=500, block_count=10)
+    evolving.evolve(475)
+    assert len(crossed) == pytest.approx(475 * 4 * 0.05, rel=0.3)
+    crossed.clear()
+    evolving.evolve(25)
+    assert not crossed
+
+
 def test_no_individual_ever_gets_worse(renderer: CpuRenderer) -> None:
     # A bright start on random colors scores 0%, where similarity could not rank anyone.
     evolving = island(renderer, colors_from_target=False)
@@ -168,11 +258,11 @@ def test_winner_overwrites_only_weaker_individuals(renderer: CpuRenderer) -> Non
 
 
 @pytest.mark.parametrize("mutated_genes", [1, 5])
-def test_partial_redraws_match_full_ones(renderer: CpuRenderer, mutated_genes: int) -> None:
-    evolving = island(
-        renderer, mutated_genes=mutated_genes, max_block_fraction=0.5, generations=5000
-    )
+def test_partial_redraws_match_full_ones(staged: CpuRenderer, mutated_genes: int) -> None:
+    evolving = island(staged, mutated_genes=mutated_genes, max_block_fraction=0.5, generations=8000)
+    # Stop in the first stage, because crossover is off in the final one.
     evolving.evolve(5000)
+    renderer = evolving.renderer
     height, width = renderer.target.shape[:2]
     pictures = renderer.render(evolving.population, width, height)
     assert np.abs(evolving.canvases - pictures).max() < 1e-5
@@ -242,9 +332,12 @@ def test_command_logs_climbing_similarity(
 ) -> None:
     caplog.set_level("INFO")
     argv = [str(LANDSCAPE), *map(str, BLOCKS), "-o", str(tmp_path / "a.png")]
-    options = "--generations 300 --resolution 96 --block-count 200 --output-size 500"
+    options = "--generations 300 --resolution 160 --block-count 200 --output-size 500"
     assert main([*argv, *options.split()]) == 0
     scores = [float(score) for score in re.findall(r"similarity ([\d.]+)%", caplog.text)]
+    # The change of size is logged even in a short run.
+    sizes = re.findall(r"at (\d+) px", caplog.text)
+    assert sizes[0] == "128" and sizes[-1] == "160"
     assert scores[-1] > scores[0]
     with Image.open(tmp_path / "a.png") as picture:
         assert max(picture.size) == 500
