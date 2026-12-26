@@ -105,6 +105,6 @@ Tests ship inside the slice they cover.
 - **History:** genes of the best individual at up to 200 points in the run (fewer above about 8900 blocks, to keep checkpoints small), redrawn when the slider moves.
 - **Starter blocks:** triangles, a circle and a square. More blocks come from the user.
 - **Platform:** macOS on Apple silicon. Windows, Linux and CUDA are out of scope for now. Tests run locally, with no GitHub Actions.
-- **Start:** one terminal command.
+- **Start:** one terminal command. `uv run` installs what is missing from the locked versions in `uv.lock`.
 - **License:** MIT.
 - **Merging:** one pull request per ticket, merged after an independent review and passing tests.
