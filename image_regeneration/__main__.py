@@ -11,8 +11,8 @@ import numpy as np
 
 from image_regeneration.config import InputError, Settings
 from image_regeneration.engine import Island
-from image_regeneration.export import save_png
-from image_regeneration.images import load_blocks, load_target
+from image_regeneration.export import save_png, save_svg
+from image_regeneration.images import load_blocks, load_svg_blocks, load_target
 from image_regeneration.renderers import CpuRenderer
 
 LOG_SECONDS = 2
@@ -29,7 +29,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     parser.add_argument("target", type=Path, help="PNG, JPG or SVG picture to rebuild")
     parser.add_argument("blocks", type=Path, nargs="+", help="PNG or SVG block images")
-    parser.add_argument("-o", "--output", type=Path, required=True, help="PNG file to write")
+    parser.add_argument("-o", "--output", type=Path, required=True, help="PNG or SVG file to write")
     parser.add_argument(
         "--block-count", type=int, default=Settings.block_count, help="number of blocks"
     )
@@ -43,7 +43,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--output-size",
         type=int,
         default=argparse.SUPPRESS,
-        help="longest side of the saved PNG in pixels (default: the size of the final stage)",
+        help="longest side of the saved picture in pixels (default: the size of the final stage)",
     )
     parser.add_argument(
         "--generations", type=int, default=Settings.generations, help="length of the run"
@@ -133,8 +133,9 @@ def _run(args: argparse.Namespace) -> None:
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
-    if args.output.suffix.lower() != ".png":
-        raise InputError(f"Output must be a .png file, got {args.output}")
+    output_type = args.output.suffix.lower()
+    if output_type not in (".png", ".svg"):
+        raise InputError(f"Output must be a .png or .svg file, got {args.output}")
 
     renderer = CpuRenderer(
         load_target(args.target, settings.resolution), load_blocks(args.blocks)
@@ -143,10 +144,14 @@ def _run(args: argparse.Namespace) -> None:
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
     _check_output(args)
+    svg_blocks = load_svg_blocks(args.blocks) if output_type == ".svg" else []
 
     island = Island(settings, renderer, np.random.default_rng(settings.seed))
     _evolve(island)
-    save_png(renderer, island.best, output_size, args.output)
+    if output_type == ".svg":
+        save_svg(renderer, svg_blocks, island.best, output_size, args.output)
+    else:
+        save_png(renderer, island.best, output_size, args.output)
     logger.info("Saved %s", args.output)
 
 

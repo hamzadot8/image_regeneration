@@ -159,7 +159,7 @@ def test_everyone_is_scored_again_at_each_stage(staged: CpuRenderer) -> None:
             evolving.evolve(10)
             if evolving.generation < stop:
                 assert (evolving.errors <= before).all()
-        seen.append(evolving.best)
+        seen.append(evolving.best.copy())
     assert evolving.renderer is staged
     assert not np.array_equal(seen[0], seen[1]) and not np.array_equal(seen[1], seen[2])
 
