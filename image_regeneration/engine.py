@@ -60,7 +60,6 @@ class Island:
         self.settings = settings
         self.rng = rng
         self.generation = 0
-        # Each stage's renderer and the generation at which it ends.
         self._stages = [
             (
                 CpuRenderer(shrink(renderer.target, size), renderer.blocks),
@@ -72,7 +71,7 @@ class Island:
             and settings.min_block_px <= settings.max_block_fraction * size
         ]
         self._stages.append((renderer, settings.generations))
-        self.renderer = self._stage()[0]
+        self.renderer, _ = self._stage()
         target = self.renderer.target
         self.population = np.stack(
             [
@@ -111,7 +110,8 @@ class Island:
         """
         stop = min(self.generation + generations, self.settings.generations)
         while self.generation < stop:
-            stage_stop = min(stop, self._stage()[1])
+            _, stage_end = self._stage()
+            stage_stop = min(stop, stage_end)
             _evolve(
                 self.population,
                 self.errors,
@@ -130,8 +130,9 @@ class Island:
                 self.rng,
             )
             self.generation = stage_stop
-            if self.renderer is not self._stage()[0]:
-                self.renderer = self._stage()[0]
+            renderer, _ = self._stage()
+            if renderer is not self.renderer:
+                self.renderer = renderer
                 self._score_everyone()
 
 

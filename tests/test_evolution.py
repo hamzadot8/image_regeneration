@@ -335,7 +335,7 @@ def test_command_logs_climbing_similarity(
     options = "--generations 300 --resolution 160 --block-count 200 --output-size 500"
     assert main([*argv, *options.split()]) == 0
     scores = [float(score) for score in re.findall(r"similarity ([\d.]+)%", caplog.text)]
-    # The change of size is logged however short the stages are.
+    # The change of size is logged even in a short run.
     sizes = re.findall(r"at (\d+) px", caplog.text)
     assert sizes[0] == "128" and sizes[-1] == "160"
     assert scores[-1] > scores[0]
