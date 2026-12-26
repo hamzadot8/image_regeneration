@@ -38,6 +38,16 @@ Metal and CPU pixels match to 3.3e-6.
 
 The CPU wins at small sizes and the GPU from about 512 px. These children have one mutated gene and no crossover. Crossover children need close to a full redraw.
 
+**Triangles only, 2000 blocks, scored at 640 px with the similarity formula below**
+
+| Target | 5 s | 10 s | 20 s | 30 s | 60 s |
+|---|---|---|---|---|---|
+| Cat photo | 61.8% | 65.5% | 67.7% | 70.5% | 73.4% |
+| Coffee photo | 66.8% | 69.0% | 70.1% | 72.6% | 75.7% |
+| Drawn face | 83.9% | 87.2% | 88.3% | 91.1% | 93.4% |
+
+6 islands x 4 on 6 threads. Both photos are recognisable at 5 seconds. Fine texture such as fur and whiskers is lost. On the cat, going 128, 320, 640 px scored 73.4%, against 68.4% for evolving at 128 px only and re-rendering.
+
 ## Modules
 
 | Module | Job |
@@ -79,9 +89,12 @@ Tests ship inside the slice they cover.
 ## Decisions
 
 - **Targets:** any picture, such as landscapes, faces or animals. No tuning for one kind.
-- **Size:** evolution starts small for speed and finishes at about 640 px on the longest side.
-- **Evolution:** 6 islands of 10 individuals, one gene mutated per child, tens of thousands of generations. All adjustable.
-- **Crossover:** 20% of children in the small stages, off in the final large stage, where a crossover child costs almost a full redraw.
+- **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 40%, 40% and 20% of the time.
+- **Evolution:** 6 islands of 4 individuals, 2000 blocks, one gene mutated per child, 160,000 generations (about a minute on an M2 Pro). All adjustable.
+- **Selection:** a child replaces its own parent only if it scores better. Once per generation a tournament winner overwrites a weaker individual.
+- **Block size:** from 3 px at the current stage up to 12% of the longest side.
+- **Mutation step:** shrinks from 0.1 to 0.01 over the run.
+- **Crossover:** 5% of children in the small stages, off in the final large stage, where a crossover child costs almost a full redraw.
 - **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
 - **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
 - **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
@@ -92,5 +105,3 @@ Tests ship inside the slice they cover.
 - **Start:** one terminal command.
 - **License:** MIT.
 - **Merging:** one pull request per ticket, merged after an independent review and passing tests.
-
-Still open until the 640 px photo test finishes: resolution steps, number of blocks, block sizes and total generations.
