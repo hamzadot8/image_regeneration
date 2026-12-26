@@ -120,8 +120,10 @@ def test_everything_is_restored(
     assert loaded.block_files == BLOCK_FILES
     assert loaded.renderer.target.dtype == np.float32
     assert np.array_equal(loaded.renderer.target, renderer.target)
-    assert len(loaded.renderer.blocks) == len(renderer.blocks)
-    assert all(map(np.array_equal, loaded.renderer.blocks, renderer.blocks))
+    assert np.array_equal(loaded.renderer.blocks.own_colors, renderer.blocks.own_colors)
+    textures = renderer.blocks.textures
+    assert len(loaded.renderer.blocks.textures) == len(textures)
+    assert all(map(np.array_equal, loaded.renderer.blocks.textures, textures))
     assert loaded.state.goal == state.goal
     assert loaded.state.elapsed == state.elapsed
     for ours, theirs in zip(loaded.state.islands, state.islands, strict=True):
@@ -261,7 +263,7 @@ def test_a_damaged_file(renderer: CpuRenderer, recorded: tuple[Update, list[RunS
 @pytest.mark.parametrize(
     "change",
     [
-        {"version": 0},
+        {"version": 1},
         {"settings": {"block_count": 90}},
         {"settings": {"unknown": 1}},
         {"generations": [1]},
@@ -419,6 +421,18 @@ def test_resuming_exports_svg_from_the_stored_blocks(
     assert main([str(LANDSCAPE), str(dot), "-o", str(tmp_path / "c.png"), *options]) == 0
     assert main(["--resume", "-o", str(second)]) == 1
     assert f"block {dot} is not an SVG" in caplog.text
+
+
+@pytest.mark.parametrize("suffix", [".png", ".svg"])
+def test_resuming_keeps_each_blocks_setting(tmp_path: Path, suffix: str) -> None:
+    first, second = tmp_path / f"a{suffix}", tmp_path / f"b{suffix}"
+    options = "--resolution 96 --block-count 80 --generations 300 --keep-colors".split()
+    # The landscape is a colorful block here.
+    blocks = [str(LANDSCAPE), *map(str, BLOCKS)]
+    assert main([str(LANDSCAPE), *blocks, "-o", str(first), *options, "landscape.svg"]) == 0
+    assert checkpoint.load().renderer.blocks.own_colors.tolist() == [6, 0, 0, 0, 0, 0]
+    assert main(["--resume", "-o", str(second)]) == 0
+    assert first.read_bytes() == second.read_bytes()
 
 
 def test_resume_problems_on_the_command_line(

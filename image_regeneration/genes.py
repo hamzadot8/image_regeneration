@@ -14,7 +14,7 @@ X = 1  # block center, fraction of the canvas width
 Y = 2  # block center, fraction of the canvas height
 SCALE = 3  # block's longest side, fraction of the canvas's longest side
 ROTATION = 4  # radians, clockwise
-RED = 5  # tint, 0..1, followed by green and blue
+RED = 5  # tint, 0..1, followed by green and blue. Unused if the block keeps its own colors
 GREEN = 6
 BLUE = 7
 OPACITY = 8  # 0..1
@@ -54,7 +54,6 @@ def randomize(
     rng: np.random.Generator,
 ) -> None:
     """Overwrite every gene with a random one."""
-    height, width = target.shape[:2]
     smallest, largest = limits
     for gene in genes:
         gene[BLOCK] = rng.integers(0, block_kinds)
@@ -62,12 +61,21 @@ def randomize(
         gene[Y] = rng.random()
         gene[SCALE] = smallest * (largest / smallest) ** rng.random()
         gene[ROTATION] = rng.uniform(0, 2 * np.pi)
-        if colors_from_target:
-            # A position can round up to exactly 1.0, one past the last pixel.
-            row = min(int(gene[Y] * height), height - 1)
-            column = min(int(gene[X] * width), width - 1)
-            gene[RED : BLUE + 1] = target[row, column]
-        else:
-            for channel in (RED, GREEN, BLUE):
-                gene[channel] = rng.random()
+        tint(gene, target, colors_from_target, rng)
         gene[OPACITY] = rng.uniform(0.3, 1)
+
+
+@njit(nogil=True, cache=True)
+def tint(
+    gene: np.ndarray, target: np.ndarray, colors_from_target: bool, rng: np.random.Generator
+) -> None:
+    """Give a gene the target's color at its center, or a random one."""
+    if colors_from_target:
+        height, width = target.shape[:2]
+        # A position can round up to exactly 1.0, one past the last pixel.
+        row = min(int(gene[Y] * height), height - 1)
+        column = min(int(gene[X] * width), width - 1)
+        gene[RED : BLUE + 1] = target[row, column]
+    else:
+        for channel in (RED, GREEN, BLUE):
+            gene[channel] = rng.random()

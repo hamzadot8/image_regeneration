@@ -19,11 +19,11 @@ import numpy as np
 from image_regeneration.config import InputError, Settings
 from image_regeneration.engine import IslandState
 from image_regeneration.genes import GENE_SIZE
-from image_regeneration.images import SvgBlock, load_svg_blocks
+from image_regeneration.images import Blocks, SvgBlock, load_svg_blocks
 from image_regeneration.islands import HistoryPoint, RunState
 from image_regeneration.renderers import CpuRenderer
 
-VERSION = 1  # raise it when the file's content or the meaning of the genes changes
+VERSION = 2  # raise it when the file's content or the meaning of the genes changes
 
 
 class Checkpoint(NamedTuple):
@@ -57,7 +57,7 @@ def save(
     details = {
         "version": VERSION,
         "settings": asdict(settings),
-        "texture_levels": len(renderer.blocks),
+        "texture_levels": len(renderer.blocks.textures),
         "target_path": str(target_path),
         "block_paths": [str(path) for path, _ in block_files],
         "goal": state.goal,
@@ -73,8 +73,9 @@ def save(
         "populations": np.stack([island.population for island in state.islands]),
         "errors": np.stack([island.errors for island in state.islands]),
         "history_genes": np.stack([point.genes for point in state.history]),
+        "own_colors": renderer.blocks.own_colors,
     }
-    for level, textures in enumerate(renderer.blocks):
+    for level, textures in enumerate(renderer.blocks.textures):
         arrays[f"textures{level}"] = textures
     for index, (_, content) in enumerate(block_files):
         arrays[f"block_file{index}"] = np.frombuffer(content, np.uint8)
@@ -153,7 +154,10 @@ def _checkpoint(details: dict, arrays: np.lib.npyio.NpzFile) -> Checkpoint:
         settings,
         CpuRenderer(
             arrays["target"].astype(np.float32) / 255,
-            tuple(arrays[f"textures{level}"] for level in range(details["texture_levels"])),
+            Blocks(
+                tuple(arrays[f"textures{level}"] for level in range(details["texture_levels"])),
+                arrays["own_colors"],
+            ),
         ),
         Path(details["target_path"]),
         [

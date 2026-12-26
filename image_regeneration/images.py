@@ -1,4 +1,4 @@
-"""Load targets and turn block images into tintable textures."""
+"""Load targets and turn block images into textures."""
 
 import gzip
 import io
@@ -10,8 +10,10 @@ import subprocess
 import sys
 import threading
 import zlib
+from collections.abc import Container
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 from xml.etree import ElementTree
 
 import numpy as np
@@ -52,6 +54,19 @@ PIXELS_PER_UNIT = {
     "em": 16,
     "ex": 8,
 }
+
+
+class Blocks(NamedTuple):
+    """All blocks at every texture size, each half the size of the one before.
+
+    Each array of `textures` has shape (textures, size + 2, size + 2, 2). The channels are
+    premultiplied. A block that may be recolored has one texture, with grey and alpha. One that
+    keeps its colors has red and alpha there, and green and blue in a second texture after
+    those of all blocks.
+    """
+
+    textures: tuple[np.ndarray, ...]
+    own_colors: np.ndarray  # index of each block's second texture, 0 if it may be recolored
 
 
 @dataclass(frozen=True)
@@ -271,54 +286,68 @@ def _grey_scale(grey: np.ndarray, alpha: np.ndarray) -> tuple[float, float]:
     return (lightest, 0) if lightest >= 1 / 255 else (math.inf, 1)
 
 
-def _load_block(path: Path, cancel: threading.Event | None) -> np.ndarray:
-    """Return a block as a square (TEXTURE_SIZE, TEXTURE_SIZE, 2) texture.
+def _load_block(
+    path: Path, cancel: threading.Event | None, keep_colors: bool
+) -> list[np.ndarray]:
+    """Return a block's textures, as in `Blocks`, of shape (TEXTURE_SIZE, TEXTURE_SIZE, 2).
 
-    The channels are premultiplied grey and alpha. Grey is scaled so the block's
-    lightest area is white. The longest side fills the square, the rest is transparent.
+    Grey is scaled so the block's lightest area is white. The longest side fills the square,
+    the rest is transparent.
     """
     rgba = np.asarray(_load_rgba(path, TEXTURE_SIZE, cancel), np.float32) / 255
     alpha = rgba[..., 3]
     if not alpha.any():
         raise InputError(f"Block {path} is fully transparent.")
 
-    grey = rgba[..., :3] @ LUMINANCE
-    divisor, offset = _grey_scale(grey, alpha)
-    grey = np.minimum(grey / divisor + offset, 1)
+    if keep_colors:
+        red, green, blue = (rgba[..., :3] * alpha[..., np.newaxis]).transpose(2, 0, 1)
+        channels = [red, alpha, green, blue]
+    else:
+        grey = rgba[..., :3] @ LUMINANCE
+        divisor, offset = _grey_scale(grey, alpha)
+        channels = [np.minimum(grey / divisor + offset, 1) * alpha, alpha]
 
     height, width = alpha.shape
     scale = TEXTURE_SIZE / max(height, width)
     size = (max(1, round(width * scale)), max(1, round(height * scale)))
     left, top = (TEXTURE_SIZE - size[0]) // 2, (TEXTURE_SIZE - size[1]) // 2
-    texture = np.zeros((TEXTURE_SIZE, TEXTURE_SIZE, 2), np.float32)
+    texture = np.zeros((TEXTURE_SIZE, TEXTURE_SIZE, len(channels)), np.float32)
     texture[top : top + size[1], left : left + size[0]] = np.stack(
         [
             Image.fromarray(channel).resize(size, Image.Resampling.BILINEAR)
-            for channel in (grey * alpha, alpha)
+            for channel in channels
         ],
         axis=-1,
     )
-    return texture
+    return np.split(texture, len(channels) // 2, axis=-1)
 
 
 def load_blocks(
-    paths: list[Path], cancel: threading.Event | None = None
-) -> tuple[np.ndarray, ...]:
-    """Return all blocks at every texture size, each half the size of the one before.
+    paths: list[Path],
+    cancel: threading.Event | None = None,
+    keep_colors: Container[Path] = (),
+) -> Blocks:
+    """Return all blocks. Those whose path is in `keep_colors` may not be recolored.
 
-    Each array has shape (blocks, size + 2, size + 2, 2). The extra texel on every side
-    is transparent, so sampling fades out at the block's edge. Small blocks are drawn
-    from small textures, which keeps them free of aliasing. `cancel` works as in `load_target`.
+    The extra texel on every side of a texture is transparent, so sampling fades out at the
+    block's edge. Small blocks are drawn from small textures, which keeps them free of
+    aliasing. `cancel` works as in `load_target`.
     """
-    textures = np.stack([_load_block(path, cancel) for path in paths])
+    firsts, seconds, own_colors = [], [], []
+    for path in paths:
+        first, *second = _load_block(path, cancel, path in keep_colors)
+        own_colors.append(len(paths) + len(seconds) if second else 0)
+        firsts.append(first)
+        seconds += second
+    textures = np.stack(firsts + seconds)
     levels = []
     size = TEXTURE_SIZE
     while True:
         levels.append(np.pad(textures, ((0, 0), (1, 1), (1, 1), (0, 0))))
         if size == SMALLEST_TEXTURE:
-            return tuple(levels)
+            return Blocks(tuple(levels), np.array(own_colors))
         size //= 2
-        textures = textures.reshape(len(paths), size, 2, size, 2, 2).mean((2, 4))
+        textures = textures.reshape(len(textures), size, 2, size, 2, 2).mean((2, 4))
 
 
 def load_svg_blocks(paths: list[Path]) -> list[SvgBlock]:
