@@ -92,6 +92,7 @@ Tests ship inside the slice they cover.
 - **Targets:** any picture, such as landscapes, faces or animals. No tuning for one kind.
 - **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 40%, 40% and 20% of the time. That is 64%, 31% and 5% of the generations: a generation of 4 individuals took 0.16, 0.34 and 0.97 ms at those sizes on one M2 Pro core. Stages at or above the final or target size are skipped, as are those where the smallest block would exceed the largest.
 - **Evolution:** 6 islands of 4 individuals, 2000 blocks, one gene mutated per child, 160,000 generations (about a minute on an M2 Pro). All adjustable.
+- **Islands:** each has its own random numbers and mutation sizes from 0.7 to 1.3 times the default. Every 1000 generations all islands wait for each other, then each one's best replaces the weakest of the next if it is better. Waiting at fixed generations makes a seed repeatable.
 - **Selection:** a child replaces its own parent only if it scores better. Once per generation a tournament winner overwrites a weaker individual.
 - **Block size:** from 3 px at the current stage up to 12% of the longest side.
 - **Mutation step:** shrinks from 0.1 to 0.01 over the run.
