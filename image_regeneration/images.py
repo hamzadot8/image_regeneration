@@ -4,15 +4,18 @@ import gzip
 import io
 import math
 import re
+import signal
 import struct
+import subprocess
+import sys
+import threading
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from xml.etree import ElementTree
 
 import numpy as np
-import resvg_py
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from image_regeneration.config import InputError
 
@@ -21,6 +24,20 @@ SMALLEST_TEXTURE = 4
 LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
+SVG_SECONDS = 30
+CANCEL_SECONDS = 0.05
+# The alarm also ends a drawing whose app is gone. The default Ctrl+C does not wait for resvg.
+DRAW_SVG = f"""
+import signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.alarm({SVG_SECONDS})
+import resvg_py
+try:
+    picture = resvg_py.svg_to_bytes(svg_string=sys.stdin.buffer.read().decode(), dpi=96)
+except BaseException as error:
+    sys.exit(str(error))
+sys.stdout.buffer.write(picture)
+"""
 # Tags that make resvg open other files.
 SVG_IMAGES = {"image", "feImage"}
 SVG_ANIMATIONS = {"animate", "animateMotion", "animateTransform", "set"}
@@ -47,9 +64,38 @@ class SvgBlock:
     grey: tuple[float, ...]  # factors for red, green, blue and alpha, then an offset
 
 
-def _draw_svg(source: str) -> Image.Image:
-    """Draw SVG text at its own size."""
-    return Image.open(io.BytesIO(resvg_py.svg_to_bytes(svg_string=source, dpi=96)))
+def _draw_svg(source: str, cancel: threading.Event | None) -> Image.Image:
+    """Draw SVG text at its own size, in a process of its own.
+
+    resvg keeps every thread of its process waiting, and some drawings crash it. Setting
+    `cancel` ends the drawing with an error.
+    """
+    with subprocess.Popen(
+        [sys.executable, "-I", "-c", DRAW_SVG],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    ) as process:
+        text = source.encode()
+        while True:
+            try:
+                picture, problem = process.communicate(text, timeout=CANCEL_SECONDS)
+                break
+            except subprocess.TimeoutExpired:
+                text = None  # already on its way
+                if cancel is not None and cancel.is_set():
+                    process.kill()
+                    raise InterruptedError("loading was stopped") from None
+            except BaseException:
+                process.kill()
+                raise
+    if process.returncode == -signal.SIGALRM:
+        raise ValueError(f"drawing it takes longer than {SVG_SECONDS} seconds")
+    if process.returncode < 0:
+        raise ValueError("it is too complex to draw")
+    if process.returncode > 0:
+        raise ValueError(problem.decode(errors="replace").strip().rpartition("\n")[2])
+    return Image.open(io.BytesIO(picture))
 
 
 def _svg_length(text: str) -> float | None:
@@ -60,7 +106,9 @@ def _svg_length(text: str) -> float | None:
     return float(match[1]) * PIXELS_PER_UNIT[match[2]]
 
 
-def _measure_svg(root: ElementTree.Element) -> tuple[float, float]:
+def _measure_svg(
+    root: ElementTree.Element, cancel: threading.Event | None
+) -> tuple[float, float]:
     """Return the size resvg gives a drawing that does not state one."""
     tag, root.tag = root.tag, "g"
     drawing = ElementTree.tostring(root, "unicode")
@@ -70,7 +118,8 @@ def _measure_svg(root: ElementTree.Element) -> tuple[float, float]:
     scale = 2.0**-30
     for _ in range(8):
         width, height = _draw_svg(
-            f'<svg xmlns="{SVG_NAMESPACE}"><g transform="scale({scale})">{drawing}</g></svg>'
+            f'<svg xmlns="{SVG_NAMESPACE}"><g transform="scale({scale})">{drawing}</g></svg>',
+            cancel,
         ).size
         zoom = 2 ** int(math.log2(2048 / max(width, height)))
         if zoom <= 1:
@@ -79,7 +128,7 @@ def _measure_svg(root: ElementTree.Element) -> tuple[float, float]:
     return width / scale, height / scale
 
 
-def _read_svg(path: Path, size: int) -> str:
+def _read_svg(path: Path, size: int, cancel: threading.Event | None = None) -> str:
     """Return an SVG file as text that resvg and browsers draw alike.
 
     The root gets a size in whole pixels, with `size` as the longest side, and a viewBox.
@@ -128,7 +177,7 @@ def _read_svg(path: Path, size: int) -> str:
         fills = math.isclose(width / height, ratio, rel_tol=1e-3)
     else:
         if not (width and height):
-            measured_width, measured_height = _measure_svg(root)
+            measured_width, measured_height = _measure_svg(root, cancel)
             width, height = width or measured_width, height or measured_height
         left, top, box_width, box_height = 0, 0, width, height
         root.set("viewBox", f"0 0 {width} {height}")
@@ -154,11 +203,15 @@ def _read_svg(path: Path, size: int) -> str:
     return ElementTree.tostring(root, "unicode")
 
 
-def _load_rgba(path: Path, svg_size: int) -> Image.Image:
+def _load_rgba(
+    path: Path, svg_size: int, cancel: threading.Event | None = None
+) -> Image.Image:
     """Load a PNG, JPG or SVG. SVGs are drawn with `svg_size` as their longest side."""
     try:
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("loading was stopped")
         if path.suffix.lower() == ".svg":
-            opened = _draw_svg(_read_svg(path, svg_size))
+            opened = _draw_svg(_read_svg(path, svg_size, cancel), cancel)
         else:
             opened = Image.open(path, formats=["PNG", "JPEG"])
         with opened as image:
@@ -169,6 +222,10 @@ def _load_rgba(path: Path, svg_size: int) -> Image.Image:
             return upright.convert("RGBA")
     except FileNotFoundError as error:
         raise InputError(f"File not found: {path}") from error
+    except UnidentifiedImageError as error:
+        raise InputError(f"Cannot read {path}: it is not a PNG, JPG or SVG image") from error
+    except RecursionError as error:
+        raise InputError(f"Cannot read {path}: it is too complex to draw") from error
     # Pillow reports damaged files with any of these, depending on where the damage is.
     except (
         OSError,
@@ -185,13 +242,15 @@ def _load_rgba(path: Path, svg_size: int) -> Image.Image:
         raise InputError(f"Cannot read {path} as a PNG, JPG or SVG image: {error}") from error
 
 
-def load_target(path: Path, resolution: int) -> np.ndarray:
+def load_target(
+    path: Path, resolution: int, cancel: threading.Event | None = None
+) -> np.ndarray:
     """Return the target as float32 RGB in 0..1, shape (height, width, 3).
 
     Transparency is flattened onto white. The longest side is at most `resolution`;
-    a smaller PNG or JPG keeps its own size.
+    a smaller PNG or JPG keeps its own size. Setting `cancel` ends a slow SVG with InputError.
     """
-    image = _load_rgba(path, resolution)
+    image = _load_rgba(path, resolution, cancel)
     flat = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("RGB")
     flat.thumbnail((resolution, resolution), Image.Resampling.LANCZOS)
     return np.asarray(flat, np.float32) / 255
@@ -212,13 +271,13 @@ def _grey_scale(grey: np.ndarray, alpha: np.ndarray) -> tuple[float, float]:
     return (lightest, 0) if lightest >= 1 / 255 else (math.inf, 1)
 
 
-def _load_block(path: Path) -> np.ndarray:
+def _load_block(path: Path, cancel: threading.Event | None) -> np.ndarray:
     """Return a block as a square (TEXTURE_SIZE, TEXTURE_SIZE, 2) texture.
 
     The channels are premultiplied grey and alpha. Grey is scaled so the block's
     lightest area is white. The longest side fills the square, the rest is transparent.
     """
-    rgba = np.asarray(_load_rgba(path, TEXTURE_SIZE), np.float32) / 255
+    rgba = np.asarray(_load_rgba(path, TEXTURE_SIZE, cancel), np.float32) / 255
     alpha = rgba[..., 3]
     if not alpha.any():
         raise InputError(f"Block {path} is fully transparent.")
@@ -242,14 +301,16 @@ def _load_block(path: Path) -> np.ndarray:
     return texture
 
 
-def load_blocks(paths: list[Path]) -> tuple[np.ndarray, ...]:
+def load_blocks(
+    paths: list[Path], cancel: threading.Event | None = None
+) -> tuple[np.ndarray, ...]:
     """Return all blocks at every texture size, each half the size of the one before.
 
     Each array has shape (blocks, size + 2, size + 2, 2). The extra texel on every side
     is transparent, so sampling fades out at the block's edge. Small blocks are drawn
-    from small textures, which keeps them free of aliasing.
+    from small textures, which keeps them free of aliasing. `cancel` works as in `load_target`.
     """
-    textures = np.stack([_load_block(path) for path in paths])
+    textures = np.stack([_load_block(path, cancel) for path in paths])
     levels = []
     size = TEXTURE_SIZE
     while True:

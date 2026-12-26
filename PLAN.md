@@ -60,9 +60,10 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `islands` | Run all islands, migrate, pause, stop, keep the history |
 | `checkpoint` | Save the latest run to one file and load it again |
 | `export` | High-resolution PNG and SVG from genes |
-| `ui` | Tkinter window; talks to `islands` only through a bounded queue |
+| `session` | What the window shows and does, without Tk; talks to `islands` only through a bounded queue |
+| `ui` | Tkinter window; draws the session |
 
-Everything except `ui` runs without a window, through a command line entry point.
+Everything except `ui` runs without a window. The command line entry point does not use `session`.
 
 Libraries: Python 3.13, NumPy, Numba, Pillow and resvg-py. PyTorch is optional and only needed for the GPU.
 
@@ -99,7 +100,7 @@ Tests ship inside the slice they cover.
 - **Mutation step:** shrinks from 0.1 to 0.01 over the run.
 - **Crossover:** 5% of children in the small stages, off in the final stage, where a crossover child costs almost a full redraw. A run with one stage has no crossover.
 - **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
-- **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
+- **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. Only SVGs are drawn in a short-lived process each, because resvg keeps all threads waiting and can crash. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
 - **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
 - **Checkpoints:** saved every 10 seconds and at the end, latest run only, with a "Resume last run" button. The file holds copies of the images. A resumed run ends with the same picture as an uninterrupted one. Resuming a finished run only saves its picture again.
 - **History:** genes of the best individual at up to 200 points in the run (fewer above about 8900 blocks, to keep checkpoints small), redrawn when the slider moves.

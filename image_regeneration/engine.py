@@ -44,6 +44,16 @@ MIN_OPACITY = 0.05
 MAX_AREAS = 64
 
 
+def smaller_stages(settings: Settings, final_size: int) -> list[tuple[int, float]]:
+    """Return the entries of SMALLER_STAGES that a run ending at `final_size` px goes through."""
+    return [
+        (size, end)
+        for size, end in SMALLER_STAGES
+        # Skip a stage so small that its smallest block would exceed the largest allowed.
+        if size < final_size and settings.min_block_px <= settings.max_block_fraction * size
+    ]
+
+
 class IslandState(NamedTuple):
     """What an island needs to continue exactly where it was.
 
@@ -86,10 +96,7 @@ class Island:
                 CpuRenderer(shrink(renderer.target, size), renderer.blocks),
                 int(end * settings.generations),
             )
-            for size, end in SMALLER_STAGES
-            # Skip a stage so small that its smallest block would exceed the largest allowed.
-            if size < max(renderer.target.shape[:2])
-            and settings.min_block_px <= settings.max_block_fraction * size
+            for size, end in smaller_stages(settings, max(renderer.target.shape[:2]))
         ]
         self._stages.append((renderer, settings.generations))
         self.renderer, _ = self._stage()

@@ -2,12 +2,14 @@
 
 import logging
 import struct
+import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
 
+from image_regeneration import images
 from image_regeneration.__main__ import main
 from image_regeneration.config import InputError, Settings
 from image_regeneration.genes import BLUE, RED, SCALE, random_individual
@@ -84,6 +86,25 @@ def test_svg_block_is_sharp_and_transparent_outside(tmp_path: Path) -> None:
     assert (block[128:384, :256] == 1).all()
     assert (block[:, 256:] == 0).all()
     assert (block[:128] == 0).all()
+
+
+@pytest.mark.parametrize("depth", [500, 2000])
+def test_svg_that_crashes_resvg_is_an_input_error(tmp_path: Path, depth: int) -> None:
+    path = tmp_path / "deep.svg"
+    path.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9">{"<g>" * depth}'
+        f'<path d="M0 0H9V9z"/>{"</g>" * depth}</svg>'
+    )
+    with pytest.raises(InputError, match="deep.svg.*: it is too complex to draw"):
+        load_target(path, 64)
+
+
+def test_svg_drawing_has_a_time_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        images, "DRAW_SVG", images.DRAW_SVG.replace("alarm(30)", "alarm(1)\nwhile True: pass")
+    )
+    with pytest.raises(InputError, match="landscape.svg.*takes longer than 30 seconds"):
+        load_target(LANDSCAPE, 64)
 
 
 def test_svg_physical_units_are_read(tmp_path: Path) -> None:
@@ -267,3 +288,10 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
         assert main(argv) == 1
         assert [record.levelno for record in caplog.records] == [logging.ERROR]
         assert message in caplog.text
+
+
+def test_cancelled_loading_reads_no_more_files(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(InputError, match="stopped"):
+        load_blocks([save_png(tmp_path / "block.png", (9, 9, 9, 255))], cancel)
