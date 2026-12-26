@@ -25,8 +25,9 @@ from image_regeneration.genes import (
     random_individual,
     randomize,
     scale_limits,
+    tint,
 )
-from image_regeneration.images import shrink
+from image_regeneration.images import Blocks, shrink
 from image_regeneration.renderers import CpuRenderer, covered_area, draw, squared_error
 
 # Longest side in pixels of each smaller stage, and the share of the generations after which
@@ -109,7 +110,7 @@ class Island:
         target = self.renderer.target
         self.population = np.stack(
             [
-                random_individual(settings, len(renderer.blocks[0]), target, rng)
+                random_individual(settings, len(renderer.blocks.own_colors), target, rng)
                 for _ in range(settings.population)
             ]
         )
@@ -192,7 +193,7 @@ def _evolve(
     canvases: np.ndarray,
     target: np.ndarray,
     background: np.ndarray,
-    blocks: tuple[np.ndarray, ...],
+    blocks: Blocks,
     limits: tuple[float, float],
     colors_from_target: bool,
     mutated_genes: int,
@@ -267,7 +268,7 @@ def _spread_winner(
     population: np.ndarray,
     errors: np.ndarray,
     canvases: np.ndarray,
-    blocks: tuple[np.ndarray, ...],
+    blocks: Blocks,
     areas: np.ndarray,
     rng: np.random.Generator,
 ) -> None:
@@ -297,7 +298,7 @@ def _cross(child: np.ndarray, partner: np.ndarray, rng: np.random.Generator) -> 
 def _mutate(
     genes: np.ndarray,
     step: float,
-    blocks: tuple[np.ndarray, ...],
+    blocks: Blocks,
     limits: tuple[float, float],
     target: np.ndarray,
     colors_from_target: bool,
@@ -316,21 +317,39 @@ def _mutate(
         return area_count
     if kind < MOVE_RATE + REPLACE_RATE:
         randomize(
-            genes[index : index + 1], len(blocks[0]), limits, target, colors_from_target, rng
+            genes[index : index + 1],
+            len(blocks.own_colors),
+            limits,
+            target,
+            colors_from_target,
+            rng,
         )
     elif kind < MOVE_RATE + REPLACE_RATE + SWAP_RATE:
-        gene[BLOCK] = rng.integers(0, len(blocks[0]))
+        had_tint = _recolorable(gene, blocks)
+        gene[BLOCK] = rng.integers(0, len(blocks.own_colors))
+        if _recolorable(gene, blocks) and not had_tint:
+            tint(gene, target, colors_from_target, rng)
     else:
-        _nudge(gene, step, limits, rng)
+        _nudge(gene, step, limits, _recolorable(gene, blocks), rng)
     return _add_area(areas, area_count, covered_area(gene, blocks, width, height))
 
 
 @njit(nogil=True, cache=True)
+def _recolorable(gene: np.ndarray, blocks: Blocks) -> bool:
+    """Tell whether a gene's block uses its tint."""
+    return blocks.own_colors[int(gene[BLOCK])] == 0
+
+
+@njit(nogil=True, cache=True)
 def _nudge(
-    gene: np.ndarray, step: float, limits: tuple[float, float], rng: np.random.Generator
+    gene: np.ndarray,
+    step: float,
+    limits: tuple[float, float],
+    recolorable: bool,
+    rng: np.random.Generator,
 ) -> None:
-    """Change the position, scale, rotation, tint or opacity a little."""
-    kind = rng.integers(0, 5)
+    """Change the position, scale, rotation, opacity or, if it is used, the tint a little."""
+    kind = rng.integers(0, 5 if recolorable else 4)
     if kind == 0:
         for axis in (X, Y):
             gene[axis] = min(max(gene[axis] + rng.normal(0, step / 2), 0), 1)
@@ -339,7 +358,7 @@ def _nudge(
         gene[SCALE] = min(max(scale, limits[0]), limits[1])
     elif kind == 2:
         gene[ROTATION] += rng.normal(0, step * math.pi)
-    elif kind == 3:
+    elif kind == 3 and recolorable:
         for channel in (RED, GREEN, BLUE):
             gene[channel] = min(max(gene[channel] + rng.normal(0, step), 0), 1)
     else:
@@ -361,7 +380,7 @@ def _move(genes: np.ndarray, source: int, destination: int) -> None:
 def _changed_areas(
     before: np.ndarray,
     after: np.ndarray,
-    blocks: tuple[np.ndarray, ...],
+    blocks: Blocks,
     canvas: np.ndarray,
     areas: np.ndarray,
 ) -> int:

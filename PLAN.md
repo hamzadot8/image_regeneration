@@ -53,7 +53,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | Module | Job |
 |---|---|
 | `config` | Validated settings dataclass |
-| `images` | Load and rasterize images, prepare grayscale blocks |
+| `images` | Load and rasterize images, prepare block textures |
 | `genes` | Gene layout and random individuals |
 | `renderers` | Rendering and scoring |
 | `engine` | Selection, crossover, mutation for one island |

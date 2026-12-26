@@ -18,6 +18,7 @@ from image_regeneration.genes import (
     BLUE,
     OPACITY,
     RED,
+    ROTATION,
     SCALE,
     X,
     Y,
@@ -30,6 +31,7 @@ from image_regeneration.renderers import CpuRenderer
 SAMPLES = Path(__file__).parent.parent / "samples"
 LANDSCAPE = SAMPLES / "landscape.svg"
 BLOCKS = sorted((SAMPLES / "blocks").glob("*.svg"))
+KEEPING = [LANDSCAPE, *BLOCKS][::2]
 
 
 @pytest.fixture(scope="module")
@@ -44,13 +46,25 @@ def staged(renderer: CpuRenderer) -> CpuRenderer:
     return CpuRenderer(load_target(LANDSCAPE, 400), renderer.blocks)
 
 
+@pytest.fixture(scope="module")
+def mixed(staged: CpuRenderer) -> CpuRenderer:
+    """Return `staged` with colorful blocks, of which every second one keeps its colors."""
+    return CpuRenderer(staged.target, load_blocks([LANDSCAPE, *BLOCKS], None, KEEPING))
+
+
 def island(renderer: CpuRenderer, seed: int = 0, **changes: float) -> Island:
     """Return an island that is quick to evolve."""
     settings = Settings(**{"block_count": 80, "generations": 400, "resolution": 96} | changes)
     return Island(settings, renderer, np.random.default_rng(seed))
 
 
-def mutate(renderer: CpuRenderer, genes: np.ndarray, step: float, rng: np.random.Generator) -> None:
+def mutate(
+    renderer: CpuRenderer,
+    genes: np.ndarray,
+    step: float,
+    rng: np.random.Generator,
+    colors_from_target: bool = True,
+) -> None:
     """Mutate one gene in place."""
     engine._mutate(
         genes,
@@ -58,7 +72,7 @@ def mutate(renderer: CpuRenderer, genes: np.ndarray, step: float, rng: np.random
         renderer.blocks,
         scale_limits(Settings(), renderer.target),
         renderer.target,
-        True,
+        colors_from_target,
         np.empty((2, 4), np.int64),
         0,
         rng,
@@ -101,6 +115,51 @@ def test_mutation_changes_one_gene_and_uses_every_kind(renderer: CpuRenderer) ->
     assert kinds >= {(1, 2), (3,), (4,), (5, 6, 7), (8,), (0,), tuple(range(9)), "order"}
 
 
+@pytest.mark.parametrize(("from_target", "expected"), [(True, 0.46198373), (False, 0.44456700)])
+def test_seeds_keep_their_pictures(
+    renderer: CpuRenderer, from_target: bool, expected: float
+) -> None:
+    # The values are from before blocks could keep their colors. They change when mutations of
+    # recolorable blocks use other random numbers, which gives every seed another picture.
+    rng = np.random.default_rng(0)
+    genes = random_individual(Settings(block_count=50), len(BLOCKS), renderer.target, rng)
+    for _ in range(2000):
+        mutate(renderer, genes, 0.1, rng, from_target)
+    assert rng.random() == pytest.approx(expected, abs=1e-8)
+
+
+@pytest.mark.parametrize("from_target", [True, False])
+def test_mutation_follows_each_blocks_setting(mixed: CpuRenderer, from_target: bool) -> None:
+    rng = np.random.default_rng(0)
+    height, width = mixed.target.shape[:2]
+    tint = slice(RED, BLUE + 1)
+    keeps = mixed.blocks.own_colors > 0
+    assert keeps.tolist() == [True, False] * 3
+    nudged, swapped = {True: set(), False: set()}, set()
+    for _ in range(5000):
+        # A tint that neither the target nor chance would give.
+        parent = np.array([[0, 0.4, 0.6, 0.05, 1, -1, -1, -1, 0.5]], np.float32)
+        parent[0, BLOCK] = rng.integers(0, len(keeps))
+        child = parent.copy()
+        mutate(mixed, child, 0.1, rng, from_target)
+        changed = np.flatnonzero(child != parent).tolist()
+        before, after = keeps[parent[0, BLOCK].astype(int)], keeps[child[0, BLOCK].astype(int)]
+        if len(changed) >= 8 or not changed:
+            continue  # replaced or moved
+        if BLOCK not in changed:
+            nudged[bool(before)].add(tuple(changed))
+            continue
+        swapped.add((bool(before), bool(after)))
+        assert ((child[0, tint] != -1).all(), changed == [BLOCK]) == (
+            (True, False) if before and not after else (False, True)
+        )
+        if before and not after and from_target:
+            assert (child[0, tint] == mixed.target[int(0.6 * height), int(0.4 * width)]).all()
+    others = {(X, Y), (SCALE,), (ROTATION,), (OPACITY,)}
+    assert nudged == {True: others, False: others | {(5, 6, 7)}}
+    assert len(swapped) == 4
+
+
 def test_mutation_steps_shrink_over_the_run() -> None:
     steps = [engine._step_size(progress) for progress in (0, 0.5, 1)]
     assert steps == pytest.approx([0.1, 0.1**1.5, 0.01])
@@ -110,7 +169,7 @@ def test_mutation_steps_shrink_over_the_run() -> None:
         moves = []
         for _ in range(500):
             gene = np.full(9, 0.5, np.float32)
-            engine._nudge(gene, step, (0.01, 1.0), rng)
+            engine._nudge(gene, step, (0.01, 1.0), True, rng)
             moves.append(np.abs(gene - 0.5).max())
         return float(np.mean(moves))
 
@@ -126,7 +185,12 @@ def test_step_follows_progress_of_the_whole_run(renderer: CpuRenderer) -> None:
 
 
 @pytest.mark.parametrize("colors_from_target", [True, False])
-def test_both_color_modes_improve(renderer: CpuRenderer, colors_from_target: bool) -> None:
+@pytest.mark.parametrize("keeping", [[], KEEPING, [LANDSCAPE, *BLOCKS]], ids=len)
+def test_both_color_modes_improve(
+    renderer: CpuRenderer, colors_from_target: bool, keeping: list[Path]
+) -> None:
+    blocks = load_blocks([LANDSCAPE, *BLOCKS], keep_colors=keeping)
+    renderer = CpuRenderer(renderer.target, blocks)
     evolving = island(renderer, colors_from_target=colors_from_target, generations=4000)
     before = renderer.score(evolving.best[np.newaxis])[0]
     evolving.evolve(4000)
@@ -258,8 +322,16 @@ def test_winner_overwrites_only_weaker_individuals(renderer: CpuRenderer) -> Non
 
 
 @pytest.mark.parametrize("mutated_genes", [1, 5])
-def test_partial_redraws_match_full_ones(staged: CpuRenderer, mutated_genes: int) -> None:
-    evolving = island(staged, mutated_genes=mutated_genes, max_block_fraction=0.5, generations=8000)
+@pytest.mark.parametrize("blocks", ["staged", "mixed"])
+def test_partial_redraws_match_full_ones(
+    blocks: str, mutated_genes: int, request: pytest.FixtureRequest
+) -> None:
+    evolving = island(
+        request.getfixturevalue(blocks),
+        mutated_genes=mutated_genes,
+        max_block_fraction=0.5,
+        generations=8000,
+    )
     # Stop in the first stage, because crossover is off in the final one.
     evolving.evolve(5000)
     renderer = evolving.renderer

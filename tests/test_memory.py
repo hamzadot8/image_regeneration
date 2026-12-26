@@ -39,8 +39,11 @@ def test_the_estimate_covers_what_a_run_keeps() -> None:
     assert needs.pictures > individuals * 640 * 480 * 3 * 4
     assert needs.genes > individuals * settings.block_count * 9 * 4
     # Fails when textures change without the estimate.
-    loaded = sum(level.nbytes for level in load_blocks(BLOCKS))
-    assert 2 * loaded < needs.blocks < 3 * loaded
+    for keeping in ([], BLOCKS[:2], BLOCKS):
+        blocks = load_blocks(BLOCKS, keep_colors=keeping)
+        loaded = sum(level.nbytes for level in blocks.textures)
+        counted = memory.estimate(settings, 640, 480, len(BLOCKS), None, len(keeping)).blocks
+        assert 2 * loaded < counted < 3 * loaded
     assert str(needs).startswith(memory.readable(sum(needs)))
 
 

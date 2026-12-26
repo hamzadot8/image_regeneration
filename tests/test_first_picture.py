@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from image_regeneration import images
+from image_regeneration import checkpoint, images
 from image_regeneration.__main__ import main
 from image_regeneration.config import InputError, Settings
 from image_regeneration.genes import BLUE, RED, SCALE, random_individual
@@ -29,7 +29,7 @@ def save_png(path: Path, color: tuple[int, ...], size: tuple[int, int] = (64, 64
 
 def texture(path: Path) -> np.ndarray:
     """Return a block's largest texture without its transparent border."""
-    return load_blocks([path])[0][0, 1:-1, 1:-1]
+    return load_blocks([path]).textures[0][0, 1:-1, 1:-1]
 
 
 def gene(x: float, y: float, scale: float, rotation: float = 0, opacity: float = 1) -> np.ndarray:
@@ -167,6 +167,42 @@ def test_render_places_tints_and_only_touches_the_block(tmp_path: Path) -> None:
     assert (picture == 0.5).all()
 
 
+def test_block_can_keep_its_colors(tmp_path: Path) -> None:
+    # Dark, half transparent and different on each side, so that any grey step would show.
+    pixels = np.zeros((64, 32, 4), np.uint8)
+    pixels[:32], pixels[32:] = (100, 20, 0, 255), (0, 40, 90, 128)
+    path = tmp_path / "b.png"
+    Image.fromarray(pixels).save(path)
+    renderer = CpuRenderer(np.full((64, 64, 3), 0.5, np.float32), load_blocks([path], None, [path]))
+    picture = renderer.render(gene(0.5, 0.5, 1, opacity=0.5), 64, 64)[0]
+    for rows, color, alpha in (
+        (slice(0, 31), (100, 20, 0), 0.5),
+        (slice(33, 64), (0, 40, 90), 0.5 * 128 / 255),
+    ):
+        expected = np.array(color) / 255 * alpha + 0.5 * (1 - alpha)
+        assert picture[rows, 17:47] == pytest.approx(
+            np.broadcast_to(expected, picture[rows, 17:47].shape), abs=1e-5
+        )
+    # Not stretched to a square.
+    assert (picture[:, :15] == 0.5).all() and (picture[:, 49:] == 0.5).all()
+
+
+@pytest.mark.parametrize("scale", [1 / 128, 0.1, 0.7])
+def test_kept_colors_have_clean_edges_at_every_size(tmp_path: Path, scale: float) -> None:
+    # Transparent pixels hold green, which must not leak into the edge of a red circle.
+    y, x = np.mgrid[-1:1:200j, -1:1:200j]
+    pixels = np.full((200, 200, 4), (0, 255, 0, 0), np.uint8)
+    pixels[x**2 + y**2 < 0.8] = (255, 0, 0, 255)
+    path = tmp_path / "b.png"
+    Image.fromarray(pixels).save(path)
+    renderer = CpuRenderer(np.ones((512, 512, 3), np.float32), load_blocks([path], None, [path]))
+    picture = renderer.render(gene(0.5, 0.5, scale, rotation=0.5), 512, 512)[0]
+    # Red over white leaves red at 1 and fades green and blue alike.
+    assert picture[..., 0] == pytest.approx(1, abs=1e-5)
+    assert picture[..., 1] == pytest.approx(picture[..., 2], abs=1e-5)
+    assert picture[..., 1].min() < 0.1
+
+
 def test_genes_are_drawn_in_order(tmp_path: Path) -> None:
     blocks = load_blocks([save_png(tmp_path / "b.png", (255, 255, 255, 255))])
     population = np.concatenate([gene(0.5, 0.5, 0.5), gene(0.5, 0.5, 0.5)], axis=1)
@@ -252,6 +288,31 @@ def test_command_writes_a_repeatable_picture(tmp_path: Path, extra: list[str]) -
     assert outputs[0].read_bytes() == outputs[1].read_bytes()
 
 
+@pytest.mark.parametrize(
+    ("names", "kept"),
+    [
+        (None, []),
+        ([], [0, 1, 2]),
+        (["b.png"], [1, 2]),
+        (["one/b.png"], [1]),
+        (["one/a.png", "two/b.png"], [0, 2]),
+    ],
+)
+def test_command_keeps_colors_of_chosen_blocks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: list[str] | None, kept: list[int]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    blocks = ["one/a.png", "one/b.png", "two/b.png"]
+    for path in map(Path, blocks):
+        path.parent.mkdir(exist_ok=True)
+        save_png(path, (200, 0, 0, 255), (8, 8))
+    options = "--generations 1 --resolution 32 --block-count 5".split()
+    chosen = [] if names is None else ["--keep-colors", *names]
+    assert main([str(LANDSCAPE), *blocks, "-o", "a.png", *options, *chosen]) == 0
+    own_colors = checkpoint.load().renderer.blocks.own_colors
+    assert np.flatnonzero(own_colors).tolist() == kept
+
+
 def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     corrupt = tmp_path / "corrupt.png"
     corrupt.write_bytes(b"\x89PNG\r\n\x1a\nnot really")
@@ -271,6 +332,10 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
     folder.mkdir()
     cases = [
         (["missing.png", str(good), "-o", out], "File not found: missing.png"),
+        (
+            [str(good), str(good), "-o", out, "--keep-colors", "good.png", "other.png"],
+            "Cannot keep the colors of other.png: it is not one of the blocks",
+        ),
         ([str(corrupt), str(good), "-o", out], "Cannot read"),
         ([str(broken_exif), str(good), "-o", out], "Cannot read"),
         ([str(locked / "a.png"), str(good), "-o", out], "Permission denied"),

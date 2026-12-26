@@ -61,6 +61,15 @@ def save_svg(
     parts.append(f'</defs>\n<rect width="100%" height="100%" fill="#{background}"/>')
     for index, gene in enumerate(genes.tolist()):
         kind, x, y, scale, rotation, red, green, blue, opacity = gene
+        use = (
+            f'<use href="#block{int(kind)}" '
+            f'transform="translate({x * width:.3f} {y * height:.3f}) '
+            f"rotate({math.degrees(rotation):.3f}) "
+            f'scale({scale * max(width, height) / TEXTURE_SIZE:.6g})"'
+        )
+        if renderer.blocks.own_colors[int(kind)]:
+            parts.append(f'{use} opacity="{opacity:.4g}"/>')
+            continue
         grey = " ".join(f"{factor:.6g}" for factor in blocks[int(kind)].grey)
         # The first matrix puts the block's grey in the red channel and cuts it off at 1.
         parts.append(
@@ -68,10 +77,7 @@ def save_svg(
             f'<feColorMatrix values="{grey} 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0"/>'
             f'<feColorMatrix values="{red:.4g} 0 0 0 0 {green:.4g} 0 0 0 0 {blue:.4g} 0 0 0 0 '
             f'0 0 0 {opacity:.4g} 0"/></filter>'
-            f'<g filter="url(#tint{index})"><use href="#block{int(kind)}" '
-            f'transform="translate({x * width:.3f} {y * height:.3f}) '
-            f"rotate({math.degrees(rotation):.3f}) "
-            f'scale({scale * max(width, height) / TEXTURE_SIZE:.6g})"/></g>'
+            f'<g filter="url(#tint{index})">{use}/></g>'
         )
     parts.append("</svg>\n")
     try:

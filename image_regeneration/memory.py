@@ -47,11 +47,13 @@ def estimate(
     height: int,
     block_images: int,
     output_size: int | None = None,
+    keeping_colors: int = 0,
 ) -> Estimate:
     """Return the peak memory of a run on a target of this size, without loading anything.
 
     A target larger than the resolution counts as shrunk to it. `output_size` is the longest
-    side of the PNG saved at the end, the size of the final stage by default.
+    side of the PNG saved at the end, the size of the final stage by default. `keeping_colors`
+    is how many of the block images may not be recolored.
     """
     longest = max(width, height)
 
@@ -89,9 +91,9 @@ def estimate(
             # Kept, and copied for the file.
             + 2 * min(MAX_HISTORY * genes, max(2 * genes, MAX_HISTORY_BYTES))
         ),
-        # Grey and alpha. Loading makes three copies of the largest size and two of the
-        # others, and macOS holds on to that memory.
-        blocks=block_images
+        # Grey and alpha, or twice that for a block in its own colors. Loading makes three
+        # copies of the largest size and two of the others, and macOS holds on to that memory.
+        blocks=(block_images + keeping_colors)
         * 2
         * FLOAT
         * (TEXTURE_SIZE**2 + 2 * sum((size + 2) ** 2 for size in texture_sizes)),
@@ -105,6 +107,7 @@ def check(
     height: int,
     block_images: int,
     output_size: int | None = None,
+    keeping_colors: int = 0,
     resumed: bool = False,
 ) -> str | None:
     """Return a warning if a run is heavy for this Mac. Raise InputError if it cannot fit.
@@ -112,14 +115,15 @@ def check(
     Takes the same arguments as `estimate`. A resumed run cannot change its settings, and its
     block images are in memory already.
     """
-    needs = estimate(settings, width, height, block_images, output_size)
+    needs = estimate(settings, width, height, block_images, output_size, keeping_colors)
     needed, loaded = sum(needs), needs.blocks if resumed else 0
     total, available = total_memory(), available_memory()
 
     def remedy(limit: float) -> list[str]:
         if not resumed:
-            return _advice(settings, width, height, block_images, output_size)
-        if sum(estimate(settings, width, height, block_images)) <= limit:
+            return _advice(settings, width, height, block_images, output_size, keeping_colors)
+        at_run_size = estimate(settings, width, height, block_images, None, keeping_colors)
+        if sum(at_run_size) <= limit:
             return [f"lower the output size (now {output_size})"]
         return ["start a new run with lower settings"]
 
@@ -148,7 +152,12 @@ def _to(purpose: str, remedies: list[str]) -> str:
 
 
 def _advice(
-    settings: Settings, width: int, height: int, block_images: int, output_size: int | None
+    settings: Settings,
+    width: int,
+    height: int,
+    block_images: int,
+    output_size: int | None,
+    keeping_colors: int,
 ) -> list[str]:
     """Say which one setting to lower, or nothing if none would help.
 
@@ -159,10 +168,16 @@ def _advice(
     settings = replace(settings, min_block_px=1, max_block_fraction=1, mutated_genes=1)
     needs = {
         f"use fewer block images (now {block_images})": estimate(
-            settings, width, height, max(1, block_images // 2), output_size
+            settings,
+            width,
+            height,
+            max(1, block_images // 2),
+            output_size,
+            # A single block cannot become fewer.
+            keeping_colors // 2 if block_images > 1 else keeping_colors,
         ),
         f"lower the output size (now {output_size})": estimate(
-            settings, width, height, block_images
+            settings, width, height, block_images, None, keeping_colors
         ),
     }
     for name in ("resolution", "population", "islands", "block_count"):
@@ -171,11 +186,17 @@ def _advice(
         if name == "resolution":
             lower = max(16, lower)  # the smallest allowed
         needs[f"lower the {name.replace('_', ' ')} setting (now {value})"] = estimate(
-            replace(settings, **{name: lower}), width, height, block_images, output_size
+            replace(settings, **{name: lower}),
+            width,
+            height,
+            block_images,
+            output_size,
+            keeping_colors,
         )
     advice = min(needs, key=lambda change: sum(needs[change]))
     # Settings at their minimum save nothing.
-    saves = sum(needs[advice]) < sum(estimate(settings, width, height, block_images, output_size))
+    now = estimate(settings, width, height, block_images, output_size, keeping_colors)
+    saves = sum(needs[advice]) < sum(now)
     return [advice] if saves else []
 
 

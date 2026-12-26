@@ -104,6 +104,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--random-colors", action="store_true", help="ignore the target's colors when tinting"
     )
     parser.add_argument(
+        "--keep-colors",
+        type=Path,
+        nargs="*",
+        metavar="BLOCK",
+        default=argparse.SUPPRESS,
+        help="blocks to show in their original colors, by path or file name; without names, all "
+        "blocks (default: every block may be recolored)",
+    )
+    parser.add_argument(
         "--seed", type=int, default=Settings.seed, help="same seed, same picture"
     )
     return parser.parse_args(argv)
@@ -156,7 +165,11 @@ def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
 
 
 def _check_memory(
-    args: argparse.Namespace, settings: Settings, target: np.ndarray, block_images: int
+    args: argparse.Namespace,
+    settings: Settings,
+    target: np.ndarray,
+    block_images: int,
+    keeping_colors: int,
 ) -> None:
     """Log the estimated memory of a run, with a warning if it is heavy.
 
@@ -166,10 +179,27 @@ def _check_memory(
     # An SVG has no pixels to draw.
     is_png = args.output.suffix.lower() == ".png"
     output_size = getattr(args, "output_size", None) if is_png else None
-    run = settings, width, height, block_images, output_size
+    run = settings, width, height, block_images, output_size, keeping_colors
     logger.info("Estimated memory: %s", memory.estimate(*run))
     if warning := memory.check(*run, resumed="resume" in args):
         logger.warning("Warning: %s", warning)
+
+
+def _keeping_colors(args: argparse.Namespace) -> set[Path]:
+    """Return the paths of the blocks that may not be recolored."""
+    if "keep_colors" not in args:
+        return set()
+    if not args.keep_colors:
+        return set(args.blocks)
+    keeping = set()
+    for name in args.keep_colors:
+        found = {path for path in args.blocks if path == name} or {
+            path for path in args.blocks if path.name == str(name)
+        }
+        if not found:
+            raise InputError(f"Cannot keep the colors of {name}: it is not one of the blocks.")
+        keeping |= found
+    return keeping
 
 
 def _load_inputs(
@@ -189,12 +219,15 @@ def _load_inputs(
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
+    keeping = _keeping_colors(args)
     target = load_target(args.target, settings.resolution)
     # First, as many blocks alone can be heavy.
-    _check_memory(args, settings, target, len(args.blocks))
+    _check_memory(
+        args, settings, target, len(args.blocks), sum(path in keeping for path in args.blocks)
+    )
     return (
         settings,
-        CpuRenderer(target, load_blocks(args.blocks)),
+        CpuRenderer(target, load_blocks(args.blocks, keep_colors=keeping)),
         args.target.absolute(),
         [(path.absolute(), path.read_bytes()) for path in args.blocks],
     )
@@ -222,7 +255,10 @@ def _run(args: argparse.Namespace) -> int:
         svg_blocks = load_svg_blocks(args.blocks)
 
     if state:
-        _check_memory(args, settings, renderer.target, len(renderer.blocks[0]))
+        own_colors = renderer.blocks.own_colors
+        _check_memory(
+            args, settings, renderer.target, len(own_colors), np.count_nonzero(own_colors)
+        )
         logger.info(
             "Resuming at generation %d of %d", state.history[-1].generation, settings.generations
         )

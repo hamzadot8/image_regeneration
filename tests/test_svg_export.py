@@ -46,7 +46,8 @@ def shaded(first: str, second: str) -> str:
 
 
 @pytest.mark.parametrize("size", [640, 1500])
-def test_svg_matches_png(tmp_path: Path, size: int) -> None:
+@pytest.mark.parametrize("keep", ["none", "some", "all"])
+def test_svg_matches_png(tmp_path: Path, size: int, keep: str) -> None:
     paths = [
         *sorted((SAMPLES / "blocks").glob("*.svg")),
         save_block(tmp_path / "a.svg", shaded("#a40", "#024")),
@@ -56,7 +57,8 @@ def test_svg_matches_png(tmp_path: Path, size: int) -> None:
         save_block(tmp_path / "black.svg", '<circle cx="9" cy="9" r="9" fill-opacity=".5"/>', ""),
     ]
     target = load_target(LANDSCAPE, 320)
-    renderer = CpuRenderer(target, load_blocks(paths))
+    keeping = {"none": [], "some": paths[::2], "all": paths}[keep]
+    renderer = CpuRenderer(target, load_blocks(paths, keep_colors=keeping))
     genes = random_individual(
         Settings(block_count=300, min_block_px=10), len(paths), target, np.random.default_rng(1)
     )
@@ -66,8 +68,13 @@ def test_svg_matches_png(tmp_path: Path, size: int) -> None:
     with Image.open(tmp_path / "out.png") as png, Image.open(drawn) as svg:
         assert svg.size == png.size
         difference = np.abs(np.asarray(svg.convert("RGB"), float) - np.asarray(png, float))
-    assert difference.mean() < 0.8
-    assert np.percentile(difference, 99) < 12
+    # Only edges differ, a little more where a block's own colors contrast more.
+    assert np.percentile(difference, 90) <= 1
+    assert difference.mean() < 1
+    assert np.percentile(difference, 99) < (12 if keep == "none" else 20)
+    # Kept colors go through no filter at all.
+    filters = (tmp_path / "out.svg").read_text().count("<filter")
+    assert filters == sum(paths[int(kind)] not in keeping for kind in genes[:, 0])
 
 
 @pytest.mark.parametrize(
@@ -87,7 +94,7 @@ def test_block_shape_does_not_depend_on_how_its_size_is_written(
     tmp_path: Path, attributes: str
 ) -> None:
     path = save_block(tmp_path / "b.svg", '<rect width="60" height="40"/>', attributes)
-    alpha = load_blocks([path])[0][0, 1:-1, 1:-1, 1]
+    alpha = load_blocks([path]).textures[0][0, 1:-1, 1:-1, 1]
     # 60 x 40 fills the width and 341 of the 512 rows.
     assert (alpha[85:426] == 1).all()
     assert (alpha[:85] == 0).all() and (alpha[426:] == 0).all()
@@ -97,7 +104,7 @@ def test_block_shape_does_not_depend_on_how_its_size_is_written(
 def test_drawing_without_a_size_is_measured(tmp_path: Path, unit: float) -> None:
     # Drawn at full size, the largest is 30000 x 20000 px and is refused.
     content = f'<rect width="{60 * unit}" height="{40 * unit}"/>'
-    alpha = load_blocks([save_block(tmp_path / "b.svg", content, "")])[0][0, 1:-1, 1:-1, 1]
+    alpha = load_blocks([save_block(tmp_path / "b.svg", content, "")]).textures[0][0, 1:-1, 1:-1, 1]
     assert (alpha[86:425] == 1).all()
     assert (alpha[:84] == 0).all() and (alpha[427:] == 0).all()
 
@@ -115,7 +122,7 @@ def test_drawing_without_a_size_is_measured(tmp_path: Path, unit: float) -> None
 def test_utf_8_is_read_whatever_the_file_declares(tmp_path: Path, start: str) -> None:
     path = save_block(tmp_path / "b.svg", '<title>\u00e9</title><rect width="60" height="40"/>')
     path.write_text(start + path.read_text("utf-8"), "utf-8")
-    assert load_blocks([path])[0].any()
+    assert load_blocks([path]).textures[0].any()
 
 
 def test_only_the_missing_side_is_measured(tmp_path: Path) -> None:
@@ -137,14 +144,15 @@ def test_root_style_and_transform_apply_once(tmp_path: Path) -> None:
         '<style>svg{opacity:.5}</style><rect width="30" height="60"/>',
         'width="600" height="600" viewBox="0 0 60 60" transform="rotate(180)"',
     )
-    alpha = load_blocks([path])[0][0, 1:-1, 1:-1, 1]
+    alpha = load_blocks([path]).textures[0][0, 1:-1, 1:-1, 1]
     assert alpha[:, :255] == pytest.approx(0, abs=0.01)
     assert alpha[:, 257:] == pytest.approx(0.5, abs=0.01)
 
 
 def test_compressed_svg_is_read(tmp_path: Path) -> None:
     (tmp_path / "b.svg").write_bytes(gzip.compress(SQUARE.read_bytes()))
-    assert np.array_equal(load_blocks([tmp_path / "b.svg"])[0], load_blocks([SQUARE])[0])
+    compressed, plain = load_blocks([tmp_path / "b.svg"]), load_blocks([SQUARE])
+    assert np.array_equal(compressed.textures[0], plain.textures[0])
 
 
 def test_nothing_in_a_block_can_run_or_load(tmp_path: Path) -> None:

@@ -30,6 +30,14 @@ When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at
 
 Each run first logs how much memory it is estimated to need. A run that is heavy for your Mac starts with a warning that names the setting to lower, and one that cannot fit does not start.
 
+Blocks are recolored to fit the target. To show some of them in their original colors, such as a logo or a photo, name them after `--keep-colors`:
+
+```sh
+uv run python -m image_regeneration target.jpg blocks/*.svg -o picture.png --keep-colors logo.svg flag.svg
+```
+
+Without names, `--keep-colors` applies to all blocks. The picture can then only use the colors they already have.
+
 Add `--help` to see every setting.
 
 ### Resume the last run
