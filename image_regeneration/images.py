@@ -90,6 +90,9 @@ def _draw_svg(source: str, cancel: threading.Event | None) -> Image.Image:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        # Python opens no files that a child would inherit. Without closing them, it need not
+        # copy the whole process first, which macOS warns about once there is a window.
+        close_fds=False,
     ) as process:
         text = source.encode()
         while True:
@@ -218,7 +221,7 @@ def _read_svg(path: Path, size: int, cancel: threading.Event | None = None) -> s
     return ElementTree.tostring(root, "unicode")
 
 
-def _load_rgba(
+def load_rgba(
     path: Path, svg_size: int, cancel: threading.Event | None = None
 ) -> Image.Image:
     """Load a PNG, JPG or SVG. SVGs are drawn with `svg_size` as their longest side."""
@@ -265,7 +268,7 @@ def load_target(
     Transparency is flattened onto white. The longest side is at most `resolution`;
     a smaller PNG or JPG keeps its own size. Setting `cancel` ends a slow SVG with InputError.
     """
-    image = _load_rgba(path, resolution, cancel)
+    image = load_rgba(path, resolution, cancel)
     flat = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("RGB")
     flat.thumbnail((resolution, resolution), Image.Resampling.LANCZOS)
     return np.asarray(flat, np.float32) / 255
@@ -294,7 +297,7 @@ def _load_block(
     Grey is scaled so the block's lightest area is white. The longest side fills the square,
     the rest is transparent.
     """
-    rgba = np.asarray(_load_rgba(path, TEXTURE_SIZE, cancel), np.float32) / 255
+    rgba = np.asarray(load_rgba(path, TEXTURE_SIZE, cancel), np.float32) / 255
     alpha = rgba[..., 3]
     if not alpha.any():
         raise InputError(f"Block {path} is fully transparent.")
@@ -358,7 +361,7 @@ def load_svg_blocks(paths: list[Path]) -> list[SvgBlock]:
             raise InputError(
                 f"Cannot export an SVG: block {path} is not an SVG. Save a .png instead."
             )
-        rgba = np.asarray(_load_rgba(path, TEXTURE_SIZE), np.float32) / 255
+        rgba = np.asarray(load_rgba(path, TEXTURE_SIZE), np.float32) / 255
         source = _read_svg(path, TEXTURE_SIZE)
         for element in ElementTree.fromstring(source).iter():
             link = element.get("href", element.get("{http://www.w3.org/1999/xlink}href", "#"))
