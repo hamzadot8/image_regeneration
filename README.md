@@ -28,6 +28,8 @@ The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px
 
 When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at any zoom. Large exports open fastest in Chrome.
 
+Each run first logs how much memory it is estimated to need. A run that is heavy for your Mac starts with a warning that names the setting to lower, and one that cannot fit does not start.
+
 Add `--help` to see every setting.
 
 ### Resume the last run

@@ -58,6 +58,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `renderers` | Rendering and scoring |
 | `engine` | Selection, crossover, mutation for one island |
 | `islands` | Run all islands, migrate, pause, stop, keep the history |
+| `memory` | Estimate the memory of a run, warn or refuse when it is too much |
 | `checkpoint` | Save the latest run to one file and load it again |
 | `export` | High-resolution PNG and SVG from genes |
 | `session` | What the window shows and does, without Tk; talks to `islands` only through a bounded queue |
@@ -105,6 +106,8 @@ Tests ship inside the slice they cover.
 - **Block colors:** each block has a setting for whether it may be recolored, on by default. Without it, a block keeps its original colors and is only moved, resized, rotated, faded and reordered. No block is ever stretched or skewed.
 - **Checkpoints:** saved every 10 seconds and at the end, latest run only, with a "Resume last run" button. The file holds copies of the images. A resumed run ends with the same picture as an uninterrupted one. Resuming a finished run only saves its picture again.
 - **History:** genes of the best individual at up to 200 points in the run (fewer above about 8900 blocks, to keep checkpoints small), redrawn when the slider moves.
+- **Memory, heavy:** a run that needs more than is free now, or more than half of the Mac's memory, starts with a warning, because the Mac or other apps could slow down.
+- **Memory, cannot fit:** a run that needs more than three quarters of the Mac's memory is refused, because macOS needs most of the rest and would swap all the time.
 - **Starter blocks:** triangles, a circle and a square. More blocks come from the user.
 - **Platform:** macOS on Apple silicon. Windows, Linux and GPUs are out of scope. Tests run locally, with no GitHub Actions.
 - **Start:** one terminal command. `uv run` installs what is missing from the locked versions in `uv.lock`.

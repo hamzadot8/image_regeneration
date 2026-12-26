@@ -329,7 +329,8 @@ def test_ctrl_c_saves_the_best_picture(tmp_path: Path) -> None:
     )
     signal.signal(signal.SIGINT, previous)
     try:
-        assert "similarity" in process.stderr.readline()
+        while "similarity" not in process.stderr.readline():
+            assert process.poll() is None
         process.send_signal(signal.SIGINT)
         log = process.communicate(timeout=30)[1]
     finally:

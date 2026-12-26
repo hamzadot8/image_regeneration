@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from image_regeneration import checkpoint
+from image_regeneration import checkpoint, memory
 from image_regeneration.config import InputError, Settings
 from image_regeneration.export import check_output, save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
@@ -155,6 +155,23 @@ def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
         run.stop()
 
 
+def _check_memory(
+    args: argparse.Namespace, settings: Settings, target: np.ndarray, block_images: int
+) -> None:
+    """Log the estimated memory of a run, with a warning if it is heavy.
+
+    Raise InputError if it cannot fit.
+    """
+    height, width = target.shape[:2]
+    # An SVG has no pixels to draw.
+    is_png = args.output.suffix.lower() == ".png"
+    output_size = getattr(args, "output_size", None) if is_png else None
+    run = settings, width, height, block_images, output_size
+    logger.info("Estimated memory: %s", memory.estimate(*run))
+    if warning := memory.check(*run, resumed="resume" in args):
+        logger.warning("Warning: %s", warning)
+
+
 def _load_inputs(
     args: argparse.Namespace,
 ) -> tuple[Settings, CpuRenderer, Path, list[tuple[Path, bytes]]]:
@@ -172,12 +189,12 @@ def _load_inputs(
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
-    renderer = CpuRenderer(
-        load_target(args.target, settings.resolution), load_blocks(args.blocks)
-    )
+    target = load_target(args.target, settings.resolution)
+    # First, as many blocks alone can be heavy.
+    _check_memory(args, settings, target, len(args.blocks))
     return (
         settings,
-        renderer,
+        CpuRenderer(target, load_blocks(args.blocks)),
         args.target.absolute(),
         [(path.absolute(), path.read_bytes()) for path in args.blocks],
     )
@@ -188,13 +205,13 @@ def _run(args: argparse.Namespace) -> int:
     output_type = args.output.suffix.lower()
     if output_type not in (".png", ".svg"):
         raise InputError(f"Output must be a .png or .svg file, got {args.output}")
+    output_size = getattr(args, "output_size", None)
+    if output_size is not None and not 1 <= output_size <= 4096:
+        raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
     resume = "resume" in args
     settings, renderer, target_path, block_files, state = (
         checkpoint.load() if resume else (*_load_inputs(args), None)
     )
-    output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
-    if not 1 <= output_size <= 4096:
-        raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
     # Before the long run, so that it is not wasted.
     check_output(args.output, [target_path, *(path for path, _ in block_files)])
     if output_type == ".png":
@@ -205,6 +222,7 @@ def _run(args: argparse.Namespace) -> int:
         svg_blocks = load_svg_blocks(args.blocks)
 
     if state:
+        _check_memory(args, settings, renderer.target, len(renderer.blocks[0]))
         logger.info(
             "Resuming at generation %d of %d", state.history[-1].generation, settings.generations
         )
@@ -215,6 +233,7 @@ def _run(args: argparse.Namespace) -> int:
         partial(checkpoint.save, settings, renderer, target_path, block_files),
     )
     genes, failed = _evolve(run, settings.generations)
+    output_size = output_size or max(renderer.target.shape[:2])
     if output_type == ".svg":
         save_svg(renderer, svg_blocks, genes, output_size, args.output)
     else:

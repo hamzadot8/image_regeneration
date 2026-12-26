@@ -321,7 +321,8 @@ def test_ctrl_c_and_resume_match_an_uninterrupted_run(tmp_path: Path) -> None:
         text=True,
     )
     signal.signal(signal.SIGINT, previous)
-    process.stderr.readline()
+    while "similarity" not in process.stderr.readline():
+        assert process.poll() is None
     process.send_signal(signal.SIGINT)
     assert "Stopped early" in process.communicate(timeout=30)[1]
     assert process.returncode == 0
