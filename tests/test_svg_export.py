@@ -118,6 +118,12 @@ def test_utf_8_is_read_whatever_the_file_declares(tmp_path: Path, start: str) ->
     assert load_blocks([path])[0].any()
 
 
+def test_only_the_missing_side_is_measured(tmp_path: Path) -> None:
+    path = tmp_path / "tall.svg"
+    path.write_text('<svg width="100%" height="400"><rect width="600" height="300"/></svg>')
+    assert load_target(path, 600).shape == (400, 600, 3)
+
+
 def test_impossible_size_is_refused(tmp_path: Path) -> None:
     path = save_block(tmp_path / "b.svg", "<rect/>", 'width="1e-310" height="1e-310"')
     with pytest.raises(InputError, match="Cannot read"):

@@ -128,7 +128,8 @@ def _read_svg(path: Path, size: int) -> str:
         fills = math.isclose(width / height, ratio, rel_tol=1e-3)
     else:
         if not (width and height):
-            width, height = _measure_svg(root)
+            measured_width, measured_height = _measure_svg(root)
+            width, height = width or measured_width, height or measured_height
         left, top, box_width, box_height = 0, 0, width, height
         root.set("viewBox", f"0 0 {width} {height}")
         fills = True
