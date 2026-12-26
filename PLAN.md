@@ -54,6 +54,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 |---|---|
 | `config` | Validated settings dataclass |
 | `images` | Load and rasterize images, prepare grayscale blocks |
+| `genes` | Gene layout and random individuals |
 | `renderers` | CPU and GPU rendering and scoring behind one interface |
 | `engine` | Selection, crossover, mutation for one island |
 | `islands` | Run all islands, migrate, pause, stop, checkpoint |

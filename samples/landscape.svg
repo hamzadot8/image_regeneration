@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 640">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3f7fc4"/>
+      <stop offset="1" stop-color="#fbd9a5"/>
+    </linearGradient>
+    <linearGradient id="lake" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#86b9cf"/>
+      <stop offset="1" stop-color="#1f5673"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="420" fill="url(#sky)"/>
+  <circle cx="700" cy="170" r="56" fill="#fff3c4"/>
+  <path d="M0 420V300L150 150L270 270L400 110L600 330L730 230L960 400V420Z" fill="#6b6f95"/>
+  <path d="M150 150L193 193L160 215L135 195L112 188ZM400 110L455 170L420 200L385 180L345 178Z" fill="#f4f6fb"/>
+  <path d="M0 420V360Q200 300 420 370T960 340V420Z" fill="#3e7a4c"/>
+  <rect y="410" width="960" height="230" fill="url(#lake)"/>
+  <path d="M600 480H800V488H600ZM640 520H760V528H640ZM660 560H740V566H660Z" fill="#fff3c4" opacity=".7"/>
+  <path d="M0 640V500Q180 470 330 560T560 640Z" fill="#27502f"/>
+  <path d="M120 540V500H100L132 440H112L145 370L178 440H158L190 500H170V540Z" fill="#17361f"/>
+  <path d="M250 580V545H232L260 492H244L272 430L300 492H284L312 545H294V580Z" fill="#17361f"/>
+</svg>
