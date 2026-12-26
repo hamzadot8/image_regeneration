@@ -59,7 +59,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--resolution",
         type=int,
         default=Settings.resolution,
-        help="longest side in pixels in the final stage",
+        help="working resolution: longest side in pixels in the final stage",
     )
     parser.add_argument(
         "--generations", type=int, default=Settings.generations, help="length of the run"
@@ -74,7 +74,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--population",
         type=int,
         default=Settings.population,
-        help="number of individuals on each island",
+        help="island population: number of individuals on each island",
     )
     parser.add_argument(
         "--migration-interval",
@@ -86,7 +86,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--mutated-genes",
         type=int,
         default=Settings.mutated_genes,
-        help="blocks changed in each mutated child",
+        help="mutation rate: blocks changed in each mutated child",
     )
     parser.add_argument(
         "--min-block-px",
@@ -205,7 +205,7 @@ def _keeping_colors(args: argparse.Namespace) -> set[Path]:
 
 def _load_inputs(
     args: argparse.Namespace,
-) -> tuple[Settings, CpuRenderer, Path, list[tuple[Path, bytes]]]:
+) -> tuple[Settings, CpuRenderer, tuple[Path, bytes], list[tuple[Path, bytes]]]:
     """Return the parts of a Checkpoint that a new run has from the start."""
     settings = Settings(
         block_count=args.block_count,
@@ -229,7 +229,7 @@ def _load_inputs(
     return (
         settings,
         CpuRenderer(target, load_blocks(args.blocks, keep_colors=keeping)),
-        args.target.absolute(),
+        (args.target.absolute(), args.target.read_bytes()),
         [(path.absolute(), path.read_bytes()) for path in args.blocks],
     )
 
@@ -243,11 +243,11 @@ def _run(args: argparse.Namespace) -> int:
     if output_size is not None and not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
     resume = "resume" in args
-    settings, renderer, target_path, block_files, state = (
+    settings, renderer, target_file, block_files, state = (
         checkpoint.load() if resume else (*_load_inputs(args), None)
     )
     # Before the long run, so that it is not wasted.
-    check_output(args.output, [target_path, *(path for path, _ in block_files)])
+    check_output(args.output, [path for path, _ in (target_file, *block_files)])
     if output_type == ".png":
         svg_blocks = []
     elif resume:
@@ -267,7 +267,7 @@ def _run(args: argparse.Namespace) -> int:
         settings,
         renderer,
         state,
-        partial(checkpoint.save, settings, renderer, target_path, block_files),
+        partial(checkpoint.save, settings, renderer, target_file, block_files),
     )
     genes, failed = _evolve(run, settings.generations)
     output_size = output_size or max(renderer.target.shape[:2])

@@ -7,7 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, font, messagebox, ttk
 from typing import Literal, NamedTuple
 
-from image_regeneration.config import InputError
+from image_regeneration.config import LABELS, InputError
 from image_regeneration.islands import HistoryPoint
 from image_regeneration.session import (
     PREVIEW_GAP,
@@ -46,54 +46,47 @@ ROW_HEIGHT = THUMBNAIL + 14  # of a block in the list
 
 
 class Entry(NamedTuple):
-    """How a number among the settings is presented."""
+    """How a number among the settings is presented, below its name in LABELS."""
 
     name: str  # in Settings
-    label: str
     explanation: str
     unit: str = ""
 
 
 SETTINGS = {
     "Length and detail": (
-        Entry(
-            "generations",
-            "Generations",
-            "Rounds of evolving. More look better but take longer.",
-        ),
+        Entry("generations", "Rounds of evolving. A longer run gives a better picture."),
         Entry(
             "block_count",
-            "Block count",
-            "How many blocks make up the picture. More show finer details but take longer.",
+            "How many blocks make up the picture. A higher count shows finer details but takes "
+            "longer.",
         ),
         Entry(
             "resolution",
-            "Working resolution",
-            "Longest side while evolving. More shows finer details but takes longer.",
+            "Longest side while evolving. A higher value shows finer details but takes longer.",
             "px",
         ),
-        Entry("min_block_px", "Smallest block", "In pixels at the working resolution.", "px"),
         Entry(
-            "max_block_fraction",
-            "Largest block",
-            "Compared with the longest side of the picture.",
-            "%",
+            "min_block_px",
+            "In pixels of the current step. The first steps are smaller, so there it covers "
+            "more of the picture.",
+            "px",
         ),
+        Entry("max_block_fraction", "Compared with the longest side of the picture.", "%"),
     ),
     "Evolution": (
-        Entry("islands", "Islands", "Groups of pictures that evolve apart from each other."),
+        Entry("islands", "Groups of pictures that evolve apart from each other."),
         Entry(
             "population",
-            "Island population",
-            "Pictures in each group. More try out more, but every round takes longer.",
+            "Pictures in each group. A larger group tries out more, but every round takes "
+            "longer.",
         ),
         Entry(
             "migration_interval",
-            "Migration interval",
             "Generations after which each island passes its best picture on.",
         ),
-        Entry("mutated_genes", "Mutation rate", "Blocks that change in each new picture."),
-        Entry("seed", "Seed", "The same seed and settings give the same picture again."),
+        Entry("mutated_genes", "Blocks that change in each new picture."),
+        Entry("seed", "The same seed and settings give the same picture again."),
     ),
 }
 
@@ -333,10 +326,21 @@ class Window:
             parent=self.root,
         )
 
+    def _confirm_opening(self) -> bool:
+        return messagebox.askokcancel(
+            message=f"{self.stop['text']}?",
+            detail="It comes with its own images and settings. They replace what you have "
+            "changed in this window.",
+            icon="warning",
+            default="cancel",
+            parent=self.root,
+        )
+
     def _stop(self) -> None:
         """Do what the second button says: stop, or pick up the last run."""
         if self.session.can_resume_last:
-            self.session.resume_last()
+            if not self.session.loses_changes or self._confirm_opening():
+                self.session.resume_last()
         else:
             self.session.stop()
         self._refresh()
@@ -581,15 +585,19 @@ class BlocksTab(ttk.Frame):
         self._session = session
         self._refresh = refresh
         self.columnconfigure((0, 1), weight=1, uniform="half")
-        self.rowconfigure(2, weight=1)
+        self.rowconfigure(3, weight=1)
         self.add = ttk.Button(self, text="Add…", command=add)
         self.add.grid(sticky="ew", padx=(4, 6))
         self.remove_all = ttk.Button(self, text="Remove all", command=self._remove_all)
         self.remove_all.grid(row=0, column=1, sticky="ew", padx=(6, 4))
         self.recoloring = ttk.Checkbutton(self, command=self._switch)
         self.recoloring.grid(row=1, column=0, columnspan=2, sticky="w", padx=4, pady=8)
+        self.caption = ttk.Label(
+            self, text="Left: original. Right: what gets recolored.", style="Small.TLabel"
+        )
+        self.caption.grid(row=2, column=0, columnspan=2, sticky="w", padx=4, pady=(0, 4))
         self.list = BlockList(self, session, refresh)
-        self.list.grid(row=2, column=0, columnspan=2, sticky="nsew")
+        self.list.grid(row=3, column=0, columnspan=2, sticky="nsew")
 
     def show(self) -> None:
         """Show the blocks of the session and what can be done with them."""
@@ -837,9 +845,9 @@ class SettingsTab(ttk.Frame):
             ttk.Label(content, text=title, style="Heading.TLabel").grid(
                 columnspan=3, sticky="w", pady=(12 if self.entries else 0, 8)
             )
-            for name, label, _, unit in entries:
+            for name, _, unit in entries:
                 row = content.grid_size()[1]
-                ttk.Label(content, text=label).grid(row=row, sticky="w")
+                ttk.Label(content, text=LABELS[name]).grid(row=row, sticky="w")
                 self.texts[name] = text = tk.StringVar(self)
                 text.trace_add("write", lambda *_, name=name: self._change(name))
                 self.entries[name] = entry = ttk.Entry(
@@ -857,7 +865,7 @@ class SettingsTab(ttk.Frame):
                 self._rows[entry] = explanation
             if title == "Length and detail":
                 self.colors = ttk.Checkbutton(
-                    content, text="Start with target colors", command=self._switch
+                    content, text=LABELS["colors_from_target"], command=self._switch
                 )
                 self.colors.grid(columnspan=3, sticky="w")
                 self._colors_explanation = ttk.Label(
@@ -879,10 +887,12 @@ class SettingsTab(ttk.Frame):
         self._changed.configure(text=f"{changed} changed" if changed else "All defaults")
         self.restore.state([state if changed else "disabled"])
         for entries in SETTINGS.values():
-            for name, _, explanation, _ in entries:
+            for name, explanation, _ in entries:
                 if self.texts[name].get() != session.entries[name]:
                     self.texts[name].set(session.entries[name])
                 problem = session.problems.get(name)
+                if name == "resolution":
+                    explanation = session.resolution_note or explanation
                 self.entries[name].state([state, "invalid" if problem else "!invalid"])
                 self._explanations[name].configure(
                     text=problem or explanation,

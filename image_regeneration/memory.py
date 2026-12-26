@@ -5,7 +5,7 @@ import os
 from dataclasses import replace
 from typing import NamedTuple
 
-from image_regeneration.config import InputError, Settings
+from image_regeneration.config import LABELS, InputError, Settings
 from image_regeneration.engine import smaller_stages
 from image_regeneration.genes import GENE_SIZE
 from image_regeneration.images import SMALLEST_TEXTURE, TEXTURE_SIZE
@@ -185,7 +185,7 @@ def _advice(
         lower = max(1, min(getattr(Settings, name), value // 2))
         if name == "resolution":
             lower = max(16, lower)  # the smallest allowed
-        needs[f"lower the {name.replace('_', ' ')} setting (now {value})"] = estimate(
+        needs[f"lower the {LABELS[name].lower()} (now {value})"] = estimate(
             replace(settings, **{name: lower}),
             width,
             height,

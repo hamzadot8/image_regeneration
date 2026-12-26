@@ -58,11 +58,11 @@ def test_only_the_size_that_evolves_counts() -> None:
 @pytest.mark.parametrize(
     ("changes", "block_images", "advice"),
     [
-        ({"population": 200}, 5, "lower the population setting (now 200)"),
-        ({"islands": 100, "population": 8}, 5, "lower the islands setting (now 100)"),
+        ({"population": 200}, 5, "lower the island population (now 200)"),
+        ({"islands": 100, "population": 8}, 5, "lower the islands (now 100)"),
         # With this much detail, a lower resolution alone would be invalid.
-        ({"resolution": 4096, "min_block_px": 400}, 5, "lower the resolution setting (now 4096)"),
-        ({"block_count": 90_000, "mutated_genes": 50_000}, 5, "lower the block count setting (now 90000)"),
+        ({"resolution": 4096, "min_block_px": 400}, 5, "lower the working resolution (now 4096)"),
+        ({"block_count": 90_000, "mutated_genes": 50_000}, 5, "lower the block count (now 90000)"),
         ({}, 900, "use fewer block images (now 900)"),
     ],
 )
@@ -134,7 +134,7 @@ def test_settings_at_their_minimum_are_not_advised(monkeypatch: pytest.MonkeyPat
     assert warning.endswith("To avoid that, close other apps.")
     # Everything but the islands is at its minimum, or does not matter for a tiny target.
     islands = replace(least, islands=2, resolution=4096)
-    assert "or lower the islands setting (now 2)." in memory.check(islands, 16, 16, 1)
+    assert "or lower the islands (now 2)." in memory.check(islands, 16, 16, 1)
 
 
 def test_this_mac_reports_its_memory(monkeypatch: pytest.MonkeyPatch) -> None:

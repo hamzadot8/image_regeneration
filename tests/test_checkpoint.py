@@ -27,6 +27,7 @@ from image_regeneration.renderers import CpuRenderer
 SAMPLES = Path(__file__).parent.parent / "samples"
 LANDSCAPE = SAMPLES / "landscape.svg"
 BLOCKS = sorted((SAMPLES / "blocks").glob("*.svg"))
+TARGET_FILE = LANDSCAPE, LANDSCAPE.read_bytes()
 BLOCK_FILES = [(path, path.read_bytes()) for path in BLOCKS]
 # Stages end at generations 1280 and 1900, both between migrations.
 SETTINGS = Settings(
@@ -98,7 +99,7 @@ def test_resuming_gives_the_same_picture(
 ) -> None:
     whole, states = recorded
     state = next(state for state in states if matches(generations(state), state.goal))
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, state)
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, state)
     loaded = checkpoint.load()
     rest = Run(loaded.settings, loaded.renderer, loaded.state)
     update = finish(rest)
@@ -113,10 +114,10 @@ def test_everything_is_restored(
 ) -> None:
     state = recorded[1][len(recorded[1]) // 2]
     settings = dataclasses.replace(SETTINGS, colors_from_target=False, min_block_px=2.5)
-    checkpoint.save(settings, renderer, LANDSCAPE, BLOCK_FILES, state)
+    checkpoint.save(settings, renderer, TARGET_FILE, BLOCK_FILES, state)
     loaded = checkpoint.load()
     assert loaded.settings == settings
-    assert loaded.target_path == LANDSCAPE
+    assert loaded.target_file == TARGET_FILE
     assert loaded.block_files == BLOCK_FILES
     assert loaded.renderer.target.dtype == np.float32
     assert np.array_equal(loaded.renderer.target, renderer.target)
@@ -159,6 +160,29 @@ def test_saves_while_running_but_not_while_paused(
     assert any(np.array_equal(genes, i.population[i.errors.argmin()]) for i in states[-1].islands)
 
 
+def test_textures_are_made_again_instead_of_saved(
+    recorded: tuple[Update, list[RunState]], tmp_path: Path
+) -> None:
+    dots = []
+    for number, mode in enumerate(("RGBA", "L", "P")):
+        noise = Image.effect_noise((90 + 700 * number, 60), 90)
+        noise.convert(mode).save(dot := tmp_path / f"{number}.png")
+        dots.append(dot)
+    paths = [*BLOCKS, *dots, LANDSCAPE]
+    keeping = {BLOCKS[1], dots[0], LANDSCAPE}
+    renderer = CpuRenderer(load_target(LANDSCAPE, 400), load_blocks(paths, keep_colors=keeping))
+    files = [(path, path.read_bytes()) for path in paths]
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, files, recorded[1][-1])
+    loaded = checkpoint.load().renderer.blocks
+    assert loaded.own_colors.tolist() == renderer.blocks.own_colors.tolist()
+    assert all(map(np.array_equal, loaded.textures, renderer.blocks.textures))
+    # Megabytes for each block otherwise.
+    state = sum(point.genes.nbytes for point in recorded[1][-1].history) + 2_000_000
+    assert checkpoint.checkpoint_path().stat().st_size < state + sum(
+        len(content) for _, content in files
+    )
+
+
 def test_a_slow_save_does_not_delay_stop(renderer: CpuRenderer) -> None:
     run = Run(
         dataclasses.replace(SETTINGS, generations=10**9),
@@ -181,7 +205,7 @@ def test_a_failed_save_keeps_the_run_and_the_previous_file(
     data_folder: Path,
 ) -> None:
     whole, states = recorded
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[0])
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, states[0])
     before = checkpoint.checkpoint_path().read_bytes()
 
     def fill_disk(file: object, **arrays: object) -> None:
@@ -191,7 +215,7 @@ def test_a_failed_save_keeps_the_run_and_the_previous_file(
     monkeypatch.setattr(np, "savez", fill_disk)
     monkeypatch.setattr(islands, "SAVE_SECONDS", 0.05)
     update = finish(
-        Run(SETTINGS, renderer, save=partial(checkpoint.save, SETTINGS, renderer, LANDSCAPE, BLOCK_FILES))
+        Run(SETTINGS, renderer, save=partial(checkpoint.save, SETTINGS, renderer, TARGET_FILE, BLOCK_FILES))
     )
     assert update.error is None
     assert np.array_equal(update.genes, whole.genes)
@@ -204,7 +228,7 @@ def test_a_killed_save_leaves_the_previous_file(
     renderer: CpuRenderer, recorded: tuple[Update, list[RunState]], data_folder: Path
 ) -> None:
     states = recorded[1]
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[0])
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, states[0])
     process = subprocess.Popen(
         [
             *(sys.executable, "-c"),
@@ -224,7 +248,7 @@ def test_a_killed_save_leaves_the_previous_file(
     process.communicate()
     assert generations(checkpoint.load().state) == generations(states[0])
     # Whatever was left behind does not get in the way.
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, states[-1])
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, states[-1])
     assert generations(checkpoint.load().state) == generations(states[-1])
     assert not unfinished.exists()
 
@@ -239,7 +263,7 @@ def test_a_missing_or_unreadable_file(data_folder: Path) -> None:
 
 
 def test_a_damaged_file(renderer: CpuRenderer, recorded: tuple[Update, list[RunState]]) -> None:
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, recorded[1][-1])
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, recorded[1][-1])
     path = checkpoint.checkpoint_path()
     whole = path.read_bytes()
     middle = len(whole) // 2
@@ -249,8 +273,8 @@ def test_a_damaged_file(renderer: CpuRenderer, recorded: tuple[Update, list[RunS
         whole[:middle],
         whole[:-1],
         whole[:middle] + bytes([whole[middle] ^ 1]) + whole[middle + 1 :],
-        # Still a valid array, but with too few blocks for the genes.
-        whole.replace(b"'shape': (5, 258,", b"'shape': (1, 258,"),
+        # Still a valid array, but with fewer individuals.
+        whole.replace(b"'shape': (4, 4, 80, 9)", b"'shape': (4, 1, 80, 9)"),
     ):
         path.write_bytes(damaged)
         with pytest.raises(InputError, match="damaged"):
@@ -263,7 +287,7 @@ def test_a_damaged_file(renderer: CpuRenderer, recorded: tuple[Update, list[RunS
 @pytest.mark.parametrize(
     "change",
     [
-        {"version": 1},
+        {"version": 2},
         {"settings": {"block_count": 90}},
         {"settings": {"unknown": 1}},
         {"generations": [1]},
@@ -274,7 +298,7 @@ def test_an_incompatible_file(
     recorded: tuple[Update, list[RunState]],
     change: dict[str, object],
 ) -> None:
-    checkpoint.save(SETTINGS, renderer, LANDSCAPE, BLOCK_FILES, recorded[1][-1])
+    checkpoint.save(SETTINGS, renderer, TARGET_FILE, BLOCK_FILES, recorded[1][-1])
     path = checkpoint.checkpoint_path()
     with np.load(path) as file:
         arrays = dict(file)

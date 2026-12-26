@@ -9,11 +9,19 @@ class InputError(ValueError):
     """A file or setting the user can correct. The message is shown as is."""
 
 
-# Where the name of a setting does not say enough.
+# What the window, the command line and memory warnings call each setting.
 LABELS = {
-    "min_block_px": "Smallest block size",
-    "max_block_fraction": "Largest block size",
-    "mutated_genes": "Mutated genes per child",
+    "generations": "Generations",
+    "block_count": "Block count",
+    "resolution": "Working resolution",
+    "min_block_px": "Smallest block",
+    "max_block_fraction": "Largest block",
+    "colors_from_target": "Start with target colors",
+    "islands": "Islands",
+    "population": "Island population",
+    "migration_interval": "Migration interval",
+    "mutated_genes": "Mutation rate",
+    "seed": "Seed",
 }
 
 
@@ -36,8 +44,7 @@ class Settings:
     def __post_init__(self) -> None:
         """Raise InputError for a value that cannot give a picture."""
         for name, limit in unmet_limits(vars(self)).items():
-            label = LABELS.get(name, name.replace("_", " ").capitalize())
-            raise InputError(f"{label} must be {limit}, got {getattr(self, name)}.")
+            raise InputError(f"{LABELS[name]} must be {limit}, got {getattr(self, name)}.")
 
 
 def unmet_limits(values: Mapping[str, Any]) -> dict[str, str]:

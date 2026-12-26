@@ -25,7 +25,7 @@ Above Start, the window shows how much memory the run needs, with a warning when
 
 Below the pictures, the window shows the best picture of each island and how the similarity has improved. Move the History slider to look at an earlier picture while the run goes on, and press Back to live to return. After the run, Export saves the picture that is shown, so an earlier one if the slider points at it. A low window hides the island pictures first and then the chart.
 
-The latest run is saved while it goes on and when it ends. Resume last run continues it with its own images and settings, also after closing the window. Only one run is kept, so a new one replaces it. The window asks first if the last one evolved for 5 minutes or more.
+The latest run is saved while it goes on and when it ends. Resume last run continues it with its own images and settings, also after closing the window. Only one run is kept, so a new one replaces it. The window asks first if the last one evolved for 5 minutes or more. It also asks before resuming would replace images or settings that you changed.
 
 ### Command line
 

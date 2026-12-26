@@ -11,7 +11,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from enum import Enum, auto
 from functools import partial
@@ -22,7 +22,7 @@ import numpy as np
 from PIL import Image
 
 from image_regeneration import checkpoint, memory
-from image_regeneration.config import InputError, Settings, unmet_limits
+from image_regeneration.config import LABELS, InputError, Settings, unmet_limits
 from image_regeneration.engine import smaller_stages
 from image_regeneration.export import check_output, save_png
 from image_regeneration.images import (
@@ -38,7 +38,7 @@ from image_regeneration.renderers import CpuRenderer
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 PIXELS_PER_POINT = 2  # Retina; other screens scale the picture down
-TARGET_SIZE = 2048  # longest side of the target kept for showing it, or more if it evolves larger
+TARGET_SIZE = 2048  # longest side of the target that is kept for showing it
 PREVIEW_WIDTH = 112  # at most, in points, so that wide pictures leave room for several
 PREVIEW_GAP = 10
 PREVIEW_PITCH = 64  # at least, so that the labels of narrow pictures stay apart
@@ -47,6 +47,7 @@ THUMBNAIL_LEVEL = 3  # the texture of 64 px
 THUMBNAIL_GREYS = 0.5, 0.62  # of the checkerboard behind a block, so that no block vanishes
 LOADING_THREADS = 4
 LONG_RUN = 300  # seconds of evolving, from which on losing a run hurts
+DOUBLE_CLICK = 1  # seconds, more than macOS waits by default
 STOPPED_EARLY = "Stopped before the first picture"
 # What a setting's limit depends on.
 LIMITED_BY = {
@@ -77,6 +78,15 @@ class Picture(NamedTuple):
     size: tuple[int, int]
 
 
+class Target(NamedTuple):
+    """A target image. What was loaded is what evolves, even if the file changes later."""
+
+    path: Path
+    content: bytes  # of the file
+    picture: np.ndarray  # from `load_target`, with at least TARGET_SIZE if the file has it
+    longest: float  # pixels of the longest side in the file, endless for a drawing
+
+
 class Block(NamedTuple):
     """A block image. What was loaded is what evolves, even if the file changes later."""
 
@@ -93,7 +103,7 @@ class Setup(NamedTuple):
     """What a run was started with."""
 
     settings: Settings
-    target: Path
+    target: Target
     blocks: tuple[Block, ...]
     renderer: CpuRenderer
 
@@ -128,7 +138,6 @@ class Session:
         self.phase = Phase.READY
         self.message = ""
         self.failed = False  # whether the message is an error
-        self.target: Path | None = None
         self.blocks: tuple[Block, ...] = ()
         self.settings = settings  # the last valid ones
         self.entries: dict[str, str] = {}  # the numbers among the settings, as typed
@@ -144,14 +153,22 @@ class Session:
         self.target_picture: Picture | None = None
         self.best_picture: Picture | None = None  # or the one of `moment`
         self.previews: Previews | None = None
-        # The loaded images are what evolves, even if their files change later.
-        self._original: np.ndarray | None = None
+        self._target: Target | None = None
+        # What the user would not miss, because it is where the app started or in the saved run.
+        self._kept: tuple[Settings, Target | None, tuple[Block, ...]] = settings, None, ()
+        self._outcome = ""  # how the run that is shown ended
+        self._unreadable: InputError | None = None  # why the saved run cannot be used
+        # When Start was pressed, and when Stop or Resume last run. Other buttons take their
+        # places, where the second half of a double-click must not press them.
+        self._first_pressed = self._second_pressed = -math.inf
+        self._could_press = (False, False, False)
         self._fits = False  # whether this Mac has the memory for a run
         self._shown: Setup | None = None  # of the run that `update` belongs to
         self._next: Setup | None = None  # of a run without a picture yet
         self._replacing = False  # whether a new run is about to replace the one of `update`
         self._run: Run | None = None
         self._unsaved: Exception | None = None  # why the run could not be saved
+        self._warned_unsaved = False  # whether the message says so
         self._loading = ""  # message of the worker thread
         self._cancel_loading = threading.Event()
         self._drawn_genes: np.ndarray | None = None
@@ -170,16 +187,22 @@ class Session:
         self._jobs: deque[Job] = deque()
         self._use_settings(settings)
         target, blocks = SAMPLES / "landscape.svg", sorted((SAMPLES / "blocks").glob("*.svg"))
+        # Apart from the samples, so that it is known even if they are stopped or broken.
+        self._submit(_read_summary, self._use_summary)
         self._load(
             "Loading the samples…",
             lambda cancel: (
-                checkpoint.summary(),
-                self._read_target(target, settings.resolution, cancel),
+                _read_target(target, None, TARGET_SIZE, cancel),
                 self._read_blocks([(path, None) for path in blocks], cancel),
             ),
             self._use_samples,
             [target],
         )
+
+    @property
+    def target(self) -> Path | None:
+        """The file of the target."""
+        return self._target and self._target.path
 
     @property
     def can_edit(self) -> bool:
@@ -200,7 +223,10 @@ class Session:
     @property
     def can_pause(self) -> bool:
         """Whether there is a run to pause."""
-        return self.phase is Phase.RUNNING
+        return (
+            self.phase is Phase.RUNNING
+            and time.perf_counter() - self._first_pressed >= DOUBLE_CLICK
+        )
 
     @property
     def can_resume(self) -> bool:
@@ -214,12 +240,16 @@ class Session:
             self.phase is Phase.READY
             and self.saved is not None
             and (not self.finished or self.is_previous)
+            and time.perf_counter() - self._second_pressed >= DOUBLE_CLICK
         )
 
     @property
     def can_stop(self) -> bool:
         """Whether there is a run, or loading that can take long, to stop."""
-        return self.phase in (Phase.LOADING, Phase.PREPARING, Phase.RUNNING, Phase.PAUSED)
+        return (
+            self.phase in (Phase.LOADING, Phase.PREPARING, Phase.RUNNING, Phase.PAUSED)
+            and time.perf_counter() - self._second_pressed >= DOUBLE_CLICK
+        )
 
     @property
     def can_export(self) -> bool:
@@ -230,6 +260,23 @@ class Session:
     def loses_long_run(self) -> bool:
         """Whether a new run would replace a saved one that took long."""
         return self.saved is not None and self.saved.elapsed >= LONG_RUN
+
+    @property
+    def loses_changes(self) -> bool:
+        """Whether opening the saved run would replace something the user has changed."""
+        settings, target, blocks = self._kept
+        return (
+            bool(self.problems)
+            or self._target is not target
+            or (self.settings, self.blocks) != (settings, blocks)
+        )
+
+    @property
+    def resolution_note(self) -> str:
+        """Why a high resolution makes no difference, if so."""
+        if self._target is None or self._target.longest >= self.settings.resolution:
+            return ""
+        return f"The target has only {self._target.longest:,} px, so it evolves at that size."
 
     @property
     def recoloring(self) -> bool | None:
@@ -334,11 +381,10 @@ class Session:
     def choose_target(self, path: Path) -> None:
         """Load another target. The current one stays if that fails."""
         if self.can_edit:
-            resolution = self.settings.resolution
             self._load(
                 f"Loading {path.name}…",
-                lambda cancel: self._read_target(path, resolution, cancel),
-                lambda original: self._use_target(path, original),
+                lambda cancel: _read_target(path, None, TARGET_SIZE, cancel),
+                self._use_target,
                 [path],
             )
 
@@ -359,12 +405,14 @@ class Session:
     def remove_block(self, index: int) -> None:
         """Take one block out of the list."""
         if self.can_edit:
-            self._keep_blocks(self.blocks[:index] + self.blocks[index + 1 :])
+            self.blocks = self.blocks[:index] + self.blocks[index + 1 :]
+            self._move_on()
 
     def remove_all_blocks(self) -> None:
         """Empty the list."""
         if self.can_edit:
-            self._keep_blocks(())
+            self.blocks = ()
+            self._move_on()
 
     def allow_recoloring(self, allowed: bool, index: int | None = None) -> None:
         """Say whether one block may be recolored, or all of them."""
@@ -373,7 +421,7 @@ class Session:
                 block._replace(recolorable=allowed) if index in (None, number) else block
                 for number, block in enumerate(self.blocks)
             )
-            self._assess()
+            self._move_on()
 
     def set_entry(self, name: str, text: str) -> None:
         """Change one of the numbers among the settings, which can make it invalid."""
@@ -396,23 +444,29 @@ class Session:
         """Set every setting to its default."""
         if self.can_edit:
             self._use_settings(Settings())
-            self._assess()
+            self._move_on()
 
     def start(self) -> None:
         """Start a run with the chosen images. An earlier picture stays until its first one."""
         if self.can_start:
             self._begin(Phase.PREPARING, "Preparing. The first run takes a few seconds longer.")
             self._replacing = True
+            self._first_pressed = time.perf_counter()
             self._cancel_loading = cancel = threading.Event()
-            settings, target, blocks = self.settings, self.target, self.blocks
-            original, earlier = self._original, self._shown
+            settings, target, blocks = self.settings, self._target, self.blocks
+            earlier = self._shown
 
             def prepare() -> tuple[Setup, Run]:
                 if earlier and earlier.blocks == blocks:
                     textures = earlier.renderer.blocks
                 else:
                     textures = _load_textures(blocks, cancel)
-                renderer = CpuRenderer(shrink(original, settings.resolution), textures)
+                picture = target.picture
+                if max(picture.shape) < min(settings.resolution, target.longest):
+                    picture = _read_target(
+                        target.path, target.content, settings.resolution, cancel
+                    ).picture
+                renderer = CpuRenderer(shrink(picture, settings.resolution), textures)
                 setup = Setup(settings, target, blocks, renderer)
                 return setup, self._new_run(setup)
 
@@ -433,12 +487,14 @@ class Session:
     def resume_last(self) -> None:
         """Continue the saved run with its own images and settings, and show those."""
         if self.can_resume_last:
+            self._second_pressed = time.perf_counter()
             self._load("Opening the last run…", self._read_last_run, self._continue)
 
     def stop(self) -> None:
         """End the run, keeping its best picture so far, or end loading."""
         if self.can_stop:
             self._begin(Phase.STOPPING, "Stopping…")
+            self._second_pressed = time.perf_counter()
             self._cancel_loading.set()
             if self._run is not None:
                 self._worker.submit(self._run.stop)
@@ -448,7 +504,7 @@ class Session:
         if self.can_export:
             self._begin(Phase.SAVING, f"Saving {path.name}…")
             renderer, genes = self._shown.renderer, self.shown.genes
-            inputs = [self._shown.target, *(block.path for block in self._shown.blocks)]
+            inputs = [self._shown.target.path, *(block.path for block in self._shown.blocks)]
             what = f"generation {self.moment.generation:,} as " if self.moment else ""
             self._submit(
                 lambda: _export(renderer, genes, size, path, inputs),
@@ -479,6 +535,10 @@ class Session:
             else:
                 job.use(result)
         self._draw()
+        # These also change with time alone.
+        can_press = self.can_pause, self.can_stop, self.can_resume_last
+        changed |= can_press != self._could_press
+        self._could_press = can_press
         return changed
 
     def close(self) -> None:
@@ -492,9 +552,17 @@ class Session:
 
     def _begin(self, phase: Phase, message: str) -> None:
         self.phase, self.message, self.failed = phase, message, False
+        self._warned_unsaved = False
         if phase is Phase.READY:
             self._replacing = False
+            if self._unreadable is not None:  # once is enough
+                self._explain(self._unreadable)
+                self._unreadable = None
         self._assess()
+
+    def _move_on(self) -> None:
+        """Forget earlier news after a change, except how the run that is shown ended."""
+        self._begin(Phase.READY, self._outcome)
 
     def _submit(
         self,
@@ -539,13 +607,16 @@ class Session:
                 self.problems.setdefault(name, f"Must be {limit}")
         if not self.problems:
             self.settings = Settings(**self._values)
-        self._assess()
+        self._move_on()
 
     def _assess(self) -> None:
         """Say what stands in the way of a run, or else how much memory it needs."""
-        if self._original is None:
+        if self._target is None:
             return
-        height, width = self._original.shape[:2]
+        # The file can have more pixels than were kept.
+        height, width = self._target.picture.shape[:2]
+        scale = min(self.settings.resolution, self._target.longest) / max(height, width)
+        width, height = max(1, round(width * scale)), max(1, round(height * scale))
         run = self.settings, width, height, len(self.blocks), None, self._keeping_colors()
         self._fits, self.is_warning = True, False
         self.notice = f"Needs about {memory.readable(sum(memory.estimate(*run)))} of memory"
@@ -553,9 +624,11 @@ class Session:
             return
         warning = None
         if self.problems:
-            count = len(self.problems)
-            what = "marked setting" if count == 1 else f"{count} marked settings"
-            warning = f"Correct the {what} to start"
+            if len(self.problems) == 1:
+                what = f"“{LABELS[next(iter(self.problems))]}”"
+            else:
+                what = f"the {len(self.problems)} marked settings"
+            warning = f"Correct {what} to start"
         elif not self.blocks:
             warning = "Add at least one block to start"
         else:
@@ -566,18 +639,8 @@ class Session:
         if warning:
             self.notice, self.is_warning = warning, True
 
-    def _keep_blocks(self, blocks: tuple[Block, ...]) -> None:
-        self.blocks = blocks
-        # What was added before is no longer news. How a run ended still is.
-        self._begin(Phase.READY, self.message if self.update else "")
-
     def _keeping_colors(self) -> int:
         return sum(not block.recolorable for block in self.blocks)
-
-    def _read_target(
-        self, path: Path, resolution: int, cancel: threading.Event
-    ) -> np.ndarray:
-        return load_target(path, max(TARGET_SIZE, resolution), cancel)
 
     def _read_blocks(
         self, files: Sequence[tuple[Path, bytes | None]], cancel: threading.Event
@@ -604,23 +667,15 @@ class Session:
         return blocks, problems
 
     def _read_block(self, path: Path, content: bytes | None, cancel: threading.Event) -> Block:
-        with tempfile.TemporaryDirectory() as folder:
-            copy = Path(folder, path.name)
-            try:
-                drawing = content = path.read_bytes() if content is None else content
-                copy.write_bytes(content)
-                if path.suffix.lower() == ".svg":
-                    picture = io.BytesIO()
-                    load_rgba(copy, TEXTURE_SIZE, cancel).save(picture, "PNG", compress_level=1)
-                    drawing = picture.getvalue()
-                    copy = Path(folder, "drawing.png")
-                    copy.write_bytes(drawing)
-                original = _thumbnail(load_blocks([copy], cancel, [copy]))
-                grey = _thumbnail(load_blocks([copy], cancel))
-            except OSError as error:
-                raise InputError(f"Cannot read {path.name}: {error.strerror}") from error
-            except InputError as error:
-                raise InputError(str(error).replace(str(copy), path.name)) from error
+        drawing = content = _content(path) if content is None else content
+        with _copy(path, content) as copy:
+            if copy.suffix.lower() == ".svg":
+                picture = io.BytesIO()
+                load_rgba(copy, TEXTURE_SIZE, cancel).save(picture, "PNG", compress_level=1)
+                drawing = picture.getvalue()
+        with _copy(path, drawing, ".png") as copy:
+            original = _thumbnail(load_blocks([copy], cancel, [copy]))
+            grey = _thumbnail(load_blocks([copy], cancel))
         return Block(
             path,
             content,
@@ -631,26 +686,21 @@ class Session:
             ),
         )
 
-    def _read_last_run(
-        self, cancel: threading.Event
-    ) -> tuple[Setup, np.ndarray, RunState]:
-        """Return the saved run and its target, as sharp as possible."""
-        last = checkpoint.load()
-        blocks, problems = self._read_blocks(last.block_files, cancel)
-        if problems:
-            raise problems[0]
-        original = last.renderer.target
-        # The run only kept a small copy of its target.
-        with contextlib.suppress(InputError):
-            file = self._read_target(last.target_path, last.settings.resolution, cancel)
-            if np.array_equal(shrink(file, last.settings.resolution), original):
-                original = file
-        blocks = tuple(
-            block._replace(recolorable=not own_colors)
-            for block, own_colors in zip(blocks, last.renderer.blocks.own_colors, strict=True)
-        )
-        setup = Setup(last.settings, last.target_path, blocks, last.renderer)
-        return setup, original, last.state
+    def _read_last_run(self, cancel: threading.Event) -> tuple[Setup, RunState]:
+        """Return the saved run."""
+        blocks = []
+
+        def make_textures(files: Sequence[tuple[Path, bytes]], keeps_colors: list[bool]) -> Blocks:
+            read, problems = self._read_blocks(files, cancel)
+            if problems:
+                raise problems[0]
+            for block, keeps in zip(read, keeps_colors, strict=True):
+                blocks.append(block._replace(recolorable=not keeps))
+            return _load_textures(blocks, cancel)
+
+        last = checkpoint.load(make_textures)
+        target = _read_target(*last.target_file, TARGET_SIZE, cancel)
+        return Setup(last.settings, target, tuple(blocks), last.renderer), last.state
 
     def _explain(self, error: Exception, paths: Iterable[Path] = ()) -> None:
         """Show an error in plain words, naming files without their folders."""
@@ -670,50 +720,55 @@ class Session:
         self.update = self.best_picture = self._shown = self._drawn_genes = None
         self.moment = self.previews = self._previewed = None
         self.history = ()
+        self._outcome = ""
         self._drawn_at = 0.0
         self._undrawable = None
 
-    def _use_samples(
-        self,
-        loaded: tuple[
-            checkpoint.Summary | None, np.ndarray, tuple[list[Block], list[InputError]]
-        ],
-    ) -> None:
-        self.saved, original, (blocks, _) = loaded
-        self.blocks = tuple(blocks)
-        self._use_target(SAMPLES / "landscape.svg", original)
+    def _use_summary(self, saved: checkpoint.Summary | InputError | None) -> None:
+        if isinstance(saved, InputError):
+            self.saved, self._unreadable = None, saved
+        else:
+            self.saved = saved
 
-    def _use_target(self, path: Path, original: np.ndarray) -> None:
+    def _use_samples(self, loaded: tuple[Target, tuple[list[Block], list[InputError]]]) -> None:
+        target, (blocks, _) = loaded
+        self.blocks = tuple(blocks)
+        self._use_target(target)
+        self._kept = self.settings, target, self.blocks
+
+    def _use_target(self, target: Target) -> None:
         self._forget_run()
-        self.target, self._original, self.target_picture = path, original, None
+        self._target, self.target_picture = target, None
         self._begin(Phase.READY, "")
 
     def _add_loaded(self, loaded: tuple[list[Block], list[InputError]]) -> None:
         blocks, problems = loaded
         self.blocks += tuple(blocks)
-        added = "1 block" if len(blocks) == 1 else f"{len(blocks)} blocks"
-        self._begin(Phase.READY, f"Added {added}")
+        news = []
+        if blocks:
+            news.append("Added 1 block" if len(blocks) == 1 else f"Added {len(blocks)} blocks")
         if problems:
-            self.failed = True
             others = len(problems) - 1
-            self.message += f". {problems[0]}" + (
-                f", and {others} more could not be used" if others else ""
-            )
+            news.append(f"{problems[0]}" + (f", and {others} more failed" if others else ""))
+        self._begin(Phase.READY, ". ".join(news))
+        self.failed = bool(problems)
 
-    def _continue(self, loaded: tuple[Setup, np.ndarray, RunState]) -> None:
+    def _continue(self, loaded: tuple[Setup, RunState]) -> None:
         """Show a saved run and go on with it."""
         if self.phase is not Phase.LOADING:
             self._begin(Phase.READY, "Stopped")
             return
-        setup, original, state = loaded
+        setup, state = loaded
         if self.update and np.array_equal(self.update.genes, state.history[-1].genes):
-            self._shown = setup  # it never left the window
+            # It never left the window, and neither did its target.
+            self._shown = setup = setup._replace(target=self._target)
             self.look_at_newest()
         else:
             self._forget_run()
-            self.target, self._original, self.target_picture = setup.target, original, None
+            self._target, self.target_picture = setup.target, None
         self.blocks = setup.blocks
         self._use_settings(setup.settings)
+        self._kept = setup[:3]
         height, width = setup.renderer.target.shape[:2]
         try:
             warning = memory.check(
@@ -743,7 +798,7 @@ class Session:
             checkpoint.save(
                 setup.settings,
                 setup.renderer,
-                setup.target.absolute(),
+                (setup.target.path.absolute(), setup.target.content),
                 [(block.path.absolute(), block.content) for block in setup.blocks],
                 state,
             )
@@ -782,25 +837,29 @@ class Session:
             self._undrawable = None  # the last picture is worth another try
             self._begin(Phase.STOPPING, "Saving the run…")
             self._submit(
-                lambda: (run.wait(), checkpoint.summary())[1], partial(self._end, newest)
+                lambda: (run.wait(), _read_summary())[1], partial(self._end, newest)
             )
         elif self.phase in (Phase.PREPARING, Phase.RUNNING) and newest.generation > 0:
             self.phase = Phase.RUNNING
             if self._unsaved is not None and not self.failed:
                 self.message = f"This run cannot be saved for resuming: {self._unsaved}"
-                self.failed = True
+                self.failed = self._warned_unsaved = True
+            elif self._unsaved is None and self._warned_unsaved:
+                self.failed = self._warned_unsaved = False
             if not self.failed:
                 self.message = self._step("Evolving")
         return True
 
-    def _end(self, last: Update, saved: checkpoint.Summary | None) -> None:
+    def _end(self, last: Update, saved: checkpoint.Summary | InputError | None) -> None:
         """Become ready again after the last update of a run and its last save."""
-        self.saved = saved
+        self._use_summary(saved)
         if last.genes is None:
             message = STOPPED_EARLY
         else:
             outcome = "Finished" if self.finished else "Stopped"
-            message = f"{outcome} after {clock(last.elapsed)}"
+            message = self._outcome = f"{outcome} after {clock(last.elapsed)}"
+            if self._unsaved is None:
+                self._kept = self._shown[:3]
         self._begin(Phase.READY, message)
         if last.error is not None:
             self._explain(last.error)
@@ -825,9 +884,9 @@ class Session:
 
     def _fit(self, room_width: int, room_height: int) -> tuple[int, int]:
         """Return the largest size of the target that fits the room."""
-        if self._original is None:
+        if self._target is None:
             return 0, 0
-        height, width = self._original.shape[:2]
+        height, width = self._target.picture.shape[:2]
         return fit(width, height, room_width, room_height)
 
     def _draw(self) -> None:
@@ -836,10 +895,10 @@ class Session:
         if self._jobs or 0 in size or size == self._undrawable:
             return
         if self.target_picture is None or self.target_picture.size != size:
-            original = self._original
+            target = self._target
             self._submit(
-                lambda: self._save(shrink(original, PIXELS_PER_POINT * max(size)), size),
-                lambda picture: self._show_target(original, picture),
+                lambda: self._save(shrink(target.picture, PIXELS_PER_POINT * max(size)), size),
+                lambda picture: self._show_target(target, picture),
                 drawing=size,
             )
             return
@@ -920,8 +979,8 @@ class Session:
         )
         return Picture(path, size)
 
-    def _show_target(self, original: np.ndarray, picture: Picture) -> None:
-        if original is self._original:  # not replaced in the meantime
+    def _show_target(self, target: Target, picture: Picture) -> None:
+        if target is self._target:  # not replaced in the meantime
             self.target_picture = picture
 
     def _show_best(self, renderer: CpuRenderer, picture: Picture) -> None:
@@ -931,6 +990,45 @@ class Session:
     def _show_previews(self, renderer: CpuRenderer, previews: Previews) -> None:
         if self._shown and renderer is self._shown.renderer:
             self.previews = previews
+
+
+def _read_summary() -> checkpoint.Summary | InputError | None:
+    try:
+        return checkpoint.summary()
+    except InputError as error:
+        return error
+
+
+def _content(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as error:
+        raise InputError(f"Cannot read {path.name}: {error.strerror}") from error
+
+
+@contextlib.contextmanager
+def _copy(path: Path, content: bytes, suffix: str = "") -> Iterator[Path]:
+    """Give a file's content a temporary path. Errors name the original instead."""
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder, f"copy{suffix or path.suffix}")
+        copy.write_bytes(content)
+        try:
+            yield copy
+        except InputError as error:
+            raise InputError(str(error).replace(str(copy), path.name)) from error
+
+
+def _read_target(
+    path: Path, content: bytes | None, size: int, cancel: threading.Event
+) -> Target:
+    """Return a target of up to `size` px. A file that comes without its content is read."""
+    content = _content(path) if content is None else content
+    with _copy(path, content) as copy:
+        picture = load_target(copy, size, cancel)
+        if copy.suffix.lower() == ".svg":
+            return Target(path, content, picture, math.inf)
+        with Image.open(copy) as image:
+            return Target(path, content, picture, max(image.size))
 
 
 def _load_textures(blocks: Iterable[Block], cancel: threading.Event) -> Blocks:
@@ -974,12 +1072,13 @@ def _as_number(name: str, text: str) -> int | float:
     """Return a typed number. Raise ValueError with what to type instead."""
     text = text.strip().removesuffix("%").removesuffix("px").rstrip()
     try:
+        # Commas between thousands, or else one before the decimals.
+        if re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d*)?", text):
+            text = text.replace(",", "")
         if name == "max_block_fraction":
             return float(text.replace(",", ".")) / 100
         if name == "min_block_px":
             return float(text.replace(",", "."))
-        if re.fullmatch(r"\d{1,3}(,\d{3})+", text):
-            text = text.replace(",", "")
         return int(text)
     except ValueError:
         kind = "number" if name in ("max_block_fraction", "min_block_px") else "whole number"
