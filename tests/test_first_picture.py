@@ -296,6 +296,8 @@ def test_command_writes_a_repeatable_picture(tmp_path: Path, extra: list[str]) -
         (["b.png"], [1, 2]),
         (["one/b.png"], [1]),
         (["one/a.png", "two/b.png"], [0, 2]),
+        (["one/../two/b.png"], [2]),
+        (["one/a.png", "--keep-colors", "two/b.png"], [0, 2]),
     ],
 )
 def test_command_keeps_colors_of_chosen_blocks(

@@ -105,6 +105,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--keep-colors",
+        action="extend",
         type=Path,
         nargs="*",
         metavar="BLOCK",
@@ -193,7 +194,7 @@ def _keeping_colors(args: argparse.Namespace) -> set[Path]:
         return set(args.blocks)
     keeping = set()
     for name in args.keep_colors:
-        found = {path for path in args.blocks if path == name} or {
+        found = {path for path in args.blocks if path.resolve() == name.resolve()} or {
             path for path in args.blocks if path.name == str(name)
         }
         if not found:
