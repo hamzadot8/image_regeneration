@@ -1,0 +1,317 @@
+"""Evolve one population with mutation, crossover and selection.
+
+A child differs from its parent in a few places, so only those areas are redrawn and
+scored. Selection compares squared error: similarity stops at 0% and could not rank
+individuals that are worse than the plain background.
+"""
+
+import math
+
+import numpy as np
+from numba import njit
+
+from image_regeneration.config import Settings
+from image_regeneration.genes import (
+    BLOCK,
+    BLUE,
+    GREEN,
+    OPACITY,
+    RED,
+    ROTATION,
+    SCALE,
+    X,
+    Y,
+    random_individual,
+    randomize,
+    scale_limits,
+)
+from image_regeneration.renderers import CpuRenderer, covered_area, draw, squared_error
+
+FIRST_STEP = 0.1  # size of a mutation at the start and end of a run
+LAST_STEP = 0.01
+CROSSOVER_RATE = 0.05  # share of children
+MOVE_RATE = 0.05  # share of mutations that change the draw order
+REPLACE_RATE = 0.06
+SWAP_RATE = 0.03
+TOURNAMENT_SIZE = 3
+MIN_OPACITY = 0.05
+MAX_AREAS = 64
+
+
+class Island:
+    """One population evolving on one CPU thread."""
+
+    def __init__(
+        self, settings: Settings, renderer: CpuRenderer, rng: np.random.Generator
+    ) -> None:
+        """Start from random individuals. All later randomness also comes from `rng`."""
+        self.settings = settings
+        self.renderer = renderer
+        self.rng = rng
+        self.generation = 0
+        target = renderer.target
+        height, width = target.shape[:2]
+        self.population = np.stack(
+            [
+                random_individual(settings, len(renderer.blocks[0]), target, rng)
+                for _ in range(settings.population)
+            ]
+        )
+        self.canvases = renderer.render(self.population, width, height)
+        everything = np.array([0, 0, width, height])
+        self.errors = np.array(
+            [squared_error(canvas, target, everything) for canvas in self.canvases]
+        )
+
+    @property
+    def best(self) -> np.ndarray:
+        """The genes of the best individual."""
+        return self.population[self.errors.argmin()]
+
+    def evolve(self, generations: int) -> None:
+        """Advance by some generations, but not past the end of the run.
+
+        The result does not depend on how a run is split into calls. The GIL is released
+        during a call, which cannot be interrupted, so keep calls short.
+        """
+        stop = min(self.generation + generations, self.settings.generations)
+        _evolve(
+            self.population,
+            self.errors,
+            self.canvases,
+            self.renderer.target,
+            self.renderer.background,
+            self.renderer.blocks,
+            scale_limits(self.settings, self.renderer.target),
+            self.settings.colors_from_target,
+            self.settings.mutated_genes,
+            self.generation,
+            stop,
+            self.settings.generations,
+            self.rng,
+        )
+        self.generation = stop
+
+
+@njit(nogil=True, cache=True)
+def _evolve(
+    population: np.ndarray,
+    errors: np.ndarray,
+    canvases: np.ndarray,
+    target: np.ndarray,
+    background: np.ndarray,
+    blocks: tuple[np.ndarray, ...],
+    limits: tuple[float, float],
+    colors_from_target: bool,
+    mutated_genes: int,
+    start: int,
+    stop: int,
+    generations: int,
+    rng: np.random.Generator,
+) -> None:
+    """Run generations `start` to `stop` of a run of `generations`, updating in place."""
+    child = np.empty_like(population[0])
+    scratch = np.empty_like(target)
+    # A changed gene adds at most two areas: where it was and where it is now.
+    areas = np.empty((2 * len(child), 4), np.int64)
+    for generation in range(start, stop):
+        step = _step_size(generation / generations)
+        _spread_winner(population, errors, canvases, blocks, areas, rng)
+        for index in range(len(population)):
+            parent = population[index]
+            child[:] = parent
+            area_count = 0
+            if len(population) > 1 and rng.random() < CROSSOVER_RATE:
+                partner = _tournament(errors, rng)
+                if partner == index:
+                    partner = (index + 1) % len(population)
+                _cross(child, population[partner], rng)
+                area_count = _changed_areas(parent, child, blocks, target, areas)
+            else:
+                for _ in range(mutated_genes):
+                    area_count = _mutate(
+                        child,
+                        step,
+                        blocks,
+                        limits,
+                        target,
+                        colors_from_target,
+                        areas,
+                        area_count,
+                        rng,
+                    )
+            change = 0.0
+            for area in areas[:area_count]:
+                draw(scratch, area, child, blocks, background)
+                change += squared_error(scratch, target, area)
+                change -= squared_error(canvases[index], target, area)
+            if change < 0:
+                population[index] = child
+                errors[index] += change
+                _copy_areas(canvases[index], scratch, areas[:area_count])
+
+
+@njit(nogil=True, cache=True)
+def _step_size(progress: float) -> float:
+    """Return the mutation size at a point in the run, from 0 to 1."""
+    return FIRST_STEP * (LAST_STEP / FIRST_STEP) ** progress
+
+
+@njit(nogil=True, cache=True)
+def _tournament(errors: np.ndarray, rng: np.random.Generator) -> int:
+    """Return the best of a few randomly picked individuals."""
+    winner = rng.integers(0, len(errors))
+    for _ in range(TOURNAMENT_SIZE - 1):
+        rival = rng.integers(0, len(errors))
+        if errors[rival] < errors[winner]:
+            winner = rival
+    return winner
+
+
+@njit(nogil=True, cache=True)
+def _spread_winner(
+    population: np.ndarray,
+    errors: np.ndarray,
+    canvases: np.ndarray,
+    blocks: tuple[np.ndarray, ...],
+    areas: np.ndarray,
+    rng: np.random.Generator,
+) -> None:
+    """Overwrite the weaker of two random individuals with a tournament winner, if better."""
+    winner = _tournament(errors, rng)
+    loser = rng.integers(0, len(errors))
+    other = rng.integers(0, len(errors))
+    if errors[other] > errors[loser]:
+        loser = other
+    if errors[winner] < errors[loser]:
+        # The two are often close relatives, so copying only their differences is faster.
+        count = _changed_areas(population[loser], population[winner], blocks, canvases[0], areas)
+        _copy_areas(canvases[loser], canvases[winner], areas[:count])
+        population[loser] = population[winner]
+        errors[loser] = errors[winner]
+
+
+@njit(nogil=True, cache=True)
+def _cross(child: np.ndarray, partner: np.ndarray, rng: np.random.Generator) -> None:
+    """Replace a random run of up to a quarter of the genes with the partner's."""
+    first = rng.integers(0, len(child))
+    stop = first + 1 + rng.integers(0, max(1, len(child) // 4))
+    child[first:stop] = partner[first:stop]
+
+
+@njit(nogil=True, cache=True)
+def _mutate(
+    genes: np.ndarray,
+    step: float,
+    blocks: tuple[np.ndarray, ...],
+    limits: tuple[float, float],
+    target: np.ndarray,
+    colors_from_target: bool,
+    areas: np.ndarray,
+    area_count: int,
+    rng: np.random.Generator,
+) -> int:
+    """Change one random gene, add the area this affects and return the area count."""
+    height, width = target.shape[:2]
+    index = rng.integers(0, len(genes))
+    gene = genes[index]
+    area_count = _add_area(areas, area_count, covered_area(gene, blocks, width, height))
+    kind = rng.random()
+    if kind < MOVE_RATE:
+        _move(genes, index, rng.integers(0, len(genes)))
+        return area_count
+    if kind < MOVE_RATE + REPLACE_RATE:
+        randomize(
+            genes[index : index + 1], len(blocks[0]), limits, target, colors_from_target, rng
+        )
+    elif kind < MOVE_RATE + REPLACE_RATE + SWAP_RATE:
+        gene[BLOCK] = rng.integers(0, len(blocks[0]))
+    else:
+        _nudge(gene, step, limits, rng)
+    return _add_area(areas, area_count, covered_area(gene, blocks, width, height))
+
+
+@njit(nogil=True, cache=True)
+def _nudge(
+    gene: np.ndarray, step: float, limits: tuple[float, float], rng: np.random.Generator
+) -> None:
+    """Change the position, scale, rotation, tint or opacity a little."""
+    kind = rng.integers(0, 5)
+    if kind == 0:
+        for axis in (X, Y):
+            gene[axis] = min(max(gene[axis] + rng.normal(0, step / 2), 0), 1)
+    elif kind == 1:
+        scale = gene[SCALE] * math.exp(rng.normal(0, step * 2))
+        gene[SCALE] = min(max(scale, limits[0]), limits[1])
+    elif kind == 2:
+        gene[ROTATION] += rng.normal(0, step * math.pi)
+    elif kind == 3:
+        for channel in (RED, GREEN, BLUE):
+            gene[channel] = min(max(gene[channel] + rng.normal(0, step), 0), 1)
+    else:
+        gene[OPACITY] = min(max(gene[OPACITY] + rng.normal(0, step), MIN_OPACITY), 1)
+
+
+@njit(nogil=True, cache=True)
+def _move(genes: np.ndarray, source: int, destination: int) -> None:
+    """Move a gene to another place in the draw order."""
+    moved = genes[source].copy()
+    if source < destination:
+        genes[source:destination] = genes[source + 1 : destination + 1]
+    else:
+        genes[destination + 1 : source + 1] = genes[destination:source]
+    genes[destination] = moved
+
+
+@njit(nogil=True, cache=True)
+def _changed_areas(
+    before: np.ndarray,
+    after: np.ndarray,
+    blocks: tuple[np.ndarray, ...],
+    canvas: np.ndarray,
+    areas: np.ndarray,
+) -> int:
+    """Fill `areas` with the places where two individuals can differ and return the count."""
+    height, width = canvas.shape[:2]
+    count = 0
+    for index in range(len(before)):
+        # Written out because a whole-row comparison would allocate an array per gene.
+        changed = False
+        for value in range(before.shape[1]):
+            changed |= before[index, value] != after[index, value]
+        if changed:
+            count = _add_area(areas, count, covered_area(before[index], blocks, width, height))
+            count = _add_area(areas, count, covered_area(after[index], blocks, width, height))
+    return count
+
+
+@njit(nogil=True, cache=True)
+def _add_area(areas: np.ndarray, count: int, area: tuple[int, int, int, int]) -> int:
+    """Add an area to the first `count` and return the new count.
+
+    Overlapping areas are merged into one, so that no pixel is scored twice. Areas
+    past MAX_AREAS are merged too, because each one costs a pass over every gene.
+    """
+    left, top, right, bottom = area
+    if left >= right or top >= bottom:
+        return count
+    index = 0
+    while index < count:
+        other = areas[index]
+        overlaps = left < other[2] and other[0] < right and top < other[3] and other[1] < bottom
+        if overlaps or count == MAX_AREAS:
+            left, top = min(left, other[0]), min(top, other[1])
+            right, bottom = max(right, other[2]), max(bottom, other[3])
+            count -= 1
+            areas[index] = areas[count]
+            index = 0
+        else:
+            index += 1
+    areas[count] = (left, top, right, bottom)
+    return count + 1
+
+
+@njit(nogil=True, cache=True)
+def _copy_areas(canvas: np.ndarray, source: np.ndarray, areas: np.ndarray) -> None:
+    for left, top, right, bottom in areas:
+        canvas[top:bottom, left:right] = source[top:bottom, left:right]

@@ -2,16 +2,21 @@
 
 import argparse
 import logging
+import os
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
 
 from image_regeneration.config import InputError, Settings
-from image_regeneration.genes import random_individual
+from image_regeneration.engine import Island
+from image_regeneration.export import save_png
 from image_regeneration.images import load_blocks, load_target
-from image_regeneration.renderers import CpuRenderer, Renderer
+from image_regeneration.renderers import CpuRenderer
+
+LOG_SECONDS = 2
+BATCH_SECONDS = 0.2
 
 logger = logging.getLogger("image_regeneration")
 
@@ -19,7 +24,7 @@ logger = logging.getLogger("image_regeneration")
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m image_regeneration",
-        description="Draw a target picture out of randomly placed, tinted blocks.",
+        description="Rebuild a target picture out of tinted, overlapping blocks.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("target", type=Path, help="PNG, JPG or SVG picture to rebuild")
@@ -29,7 +34,28 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--block-count", type=int, default=Settings.block_count, help="number of blocks"
     )
     parser.add_argument(
-        "--resolution", type=int, default=Settings.resolution, help="longest side in pixels"
+        "--resolution",
+        type=int,
+        default=Settings.resolution,
+        help="longest side in pixels while evolving",
+    )
+    parser.add_argument(
+        "--output-size",
+        type=int,
+        default=argparse.SUPPRESS,
+        help="longest side of the saved PNG in pixels (default: the size used while evolving)",
+    )
+    parser.add_argument(
+        "--generations", type=int, default=Settings.generations, help="length of the run"
+    )
+    parser.add_argument(
+        "--population", type=int, default=Settings.population, help="number of individuals"
+    )
+    parser.add_argument(
+        "--mutated-genes",
+        type=int,
+        default=Settings.mutated_genes,
+        help="blocks changed in each mutated child",
     )
     parser.add_argument(
         "--min-block-px", type=float, default=Settings.min_block_px, help="smallest block size"
@@ -49,37 +75,75 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _check_output(args: argparse.Namespace) -> None:
+    """Raise InputError for an output that cannot be saved, before a long run is wasted."""
+    output: Path = args.output
+    try:
+        # samefile also catches the same name in another case, which macOS treats as one file.
+        if output.exists() and any(output.samefile(path) for path in (args.target, *args.blocks)):
+            raise InputError(f"Output would overwrite an input image: {output}")
+        if output.is_dir():
+            raise InputError(f"Cannot write {output}: it is a folder")
+    except OSError as error:
+        raise InputError(f"Cannot write {output}: {error.strerror or error}") from error
+    if not os.access(output if output.exists() else output.parent, os.W_OK):
+        raise InputError(f"Cannot write {output}: missing folder or no permission")
+
+
+def _evolve(island: Island) -> None:
+    """Run the island to the end, logging the best similarity every few seconds."""
+    total = island.settings.generations
+
+    def log_progress() -> None:
+        logger.info(
+            "Generation %d of %d: similarity %.1f%%",
+            island.generation,
+            total,
+            island.renderer.score(island.best[np.newaxis])[0] * 100,
+        )
+
+    log_progress()
+    logged = time.perf_counter()
+    batch = 1
+    while island.generation < total:
+        started = time.perf_counter()
+        if started - logged >= LOG_SECONDS:
+            log_progress()
+            logged = started
+        island.evolve(batch)
+        elapsed = time.perf_counter() - started
+        batch = min(2 * batch, int(batch * BATCH_SECONDS / elapsed) + 1)
+    log_progress()
+
+
 def _run(args: argparse.Namespace) -> None:
-    """Draw one random individual, save it and log its similarity."""
+    """Evolve one island and save its best individual."""
     settings = Settings(
         block_count=args.block_count,
         resolution=args.resolution,
         min_block_px=args.min_block_px,
         max_block_fraction=args.max_block_fraction,
         colors_from_target=not args.random_colors,
+        population=args.population,
+        generations=args.generations,
+        mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
     if args.output.suffix.lower() != ".png":
         raise InputError(f"Output must be a .png file, got {args.output}")
 
-    target = load_target(args.target, settings.resolution)
-    renderer: Renderer = CpuRenderer(target, load_blocks(args.blocks))
-    population = random_individual(
-        settings, len(args.blocks), target, np.random.default_rng(settings.seed)
-    )[np.newaxis]
-    height, width = target.shape[:2]
-    picture = renderer.render(population, width, height)[0]
-    try:
-        # samefile also catches the same name in another case, which macOS treats as one file.
-        if args.output.exists() and any(
-            args.output.samefile(path) for path in (args.target, *args.blocks)
-        ):
-            raise InputError(f"Output would overwrite an input image: {args.output}")
-        Image.fromarray((picture * 255).round().astype(np.uint8)).save(args.output)
-    except OSError as error:
-        raise InputError(f"Cannot write {args.output}: {error.strerror or error}") from error
-    logger.info("Similarity: %.1f%%", renderer.score(population)[0] * 100)
-    logger.info("Saved %s (%d x %d px)", args.output, width, height)
+    renderer = CpuRenderer(
+        load_target(args.target, settings.resolution), load_blocks(args.blocks)
+    )
+    output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
+    if not 1 <= output_size <= 4096:
+        raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
+    _check_output(args)
+
+    island = Island(settings, renderer, np.random.default_rng(settings.seed))
+    _evolve(island)
+    save_png(renderer, island.best, output_size, args.output)
+    logger.info("Saved %s", args.output)
 
 
 def main(argv: list[str] | None = None) -> int:
