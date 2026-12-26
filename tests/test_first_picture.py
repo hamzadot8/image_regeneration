@@ -209,7 +209,6 @@ def test_similarity_of_single_color_target() -> None:
         {"islands": 101},
         {"population": 0},
         {"migration_interval": 0},
-        {"mutation_scale": 0},
         {"generations": 0},
         {"mutated_genes": 0},
         {"mutated_genes": 6, "block_count": 5},

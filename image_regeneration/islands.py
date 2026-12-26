@@ -11,7 +11,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
@@ -84,7 +84,10 @@ class Run:
 
     def start(self) -> None:
         """Start evolving in the background."""
-        self._started = time.perf_counter()
+        with self._changed:
+            self._started = time.perf_counter()
+            if self._paused_at is not None:
+                self._paused_at = self._started
         workers = [
             threading.Thread(target=self._work, name=f"island-{number}")
             for number in range(
@@ -121,7 +124,9 @@ class Run:
         self._end()
         deadline = time.perf_counter() + STOP_SECONDS
         for thread in self._threads:
-            thread.join(max(0, deadline - time.perf_counter()))
+            # `start` may still be starting them on another thread.
+            if thread.is_alive():
+                thread.join(max(0, deadline - time.perf_counter()))
         with self._changed:
             best = _fittest(self._bests)
         return best and best.genes
@@ -157,9 +162,11 @@ class Run:
         """Create an island, or evolve it for about BATCH_SECONDS."""
         island = self._islands[index]
         if island is None:
-            scale = MUTATION_SCALES[index % len(MUTATION_SCALES)]
             self._islands[index] = Island(
-                replace(self._settings, mutation_scale=scale), self._renderer, self._rngs[index]
+                self._settings,
+                self._renderer,
+                self._rngs[index],
+                MUTATION_SCALES[index % len(MUTATION_SCALES)],
             )
             return
         # Do not run on into the next stage, where a batch of this size would take much longer.

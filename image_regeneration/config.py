@@ -21,7 +21,6 @@ class Settings:
     generations: int = 160_000
     migration_interval: int = 1000  # generations
     mutated_genes: int = 1
-    mutation_scale: float = 1.0  # multiplies the size of every mutation
     seed: int = 0
 
     def __post_init__(self) -> None:
@@ -55,10 +54,6 @@ class Settings:
             raise InputError(
                 f"Mutated genes per child must be from 1 to the block count "
                 f"({self.block_count}), got {self.mutated_genes}."
-            )
-        if not 0 < self.mutation_scale <= 10:
-            raise InputError(
-                f"Mutation scale must be above 0 and at most 10, got {self.mutation_scale}."
             )
         if self.seed < 0:
             raise InputError(f"Seed must be 0 or more, got {self.seed}.")

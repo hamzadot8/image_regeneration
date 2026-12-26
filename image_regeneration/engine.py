@@ -51,13 +51,19 @@ class Island:
     """
 
     def __init__(
-        self, settings: Settings, renderer: CpuRenderer, rng: np.random.Generator
+        self,
+        settings: Settings,
+        renderer: CpuRenderer,
+        rng: np.random.Generator,
+        mutation_scale: float = 1.0,
     ) -> None:
         """Start from random individuals. All later randomness also comes from `rng`.
 
-        `renderer` holds the target at its final size.
+        `renderer` holds the target at its final size. `mutation_scale` multiplies the size
+        of every mutation.
         """
         self.settings = settings
+        self.mutation_scale = mutation_scale
         self.rng = rng
         self.generation = 0
         self._stages = [
@@ -129,7 +135,7 @@ class Island:
                 self.settings.mutated_genes,
                 # At full size a crossover child costs almost a full redraw.
                 0.0 if self.renderer is self._stages[-1][0] else CROSSOVER_RATE,
-                self.settings.mutation_scale,
+                self.mutation_scale,
                 self.generation,
                 stage_stop,
                 self.settings.generations,

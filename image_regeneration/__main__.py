@@ -116,7 +116,12 @@ def _evolve(settings: Settings, renderer: CpuRenderer) -> np.ndarray:
         while True:
             update = run.updates.get()
             if update.error is not None:
-                raise update.error
+                if update.genes is None:
+                    raise update.error
+                logger.error(
+                    "The run failed, saving the best picture so far", exc_info=update.error
+                )
+                return update.genes
             if (
                 update.finished
                 or update.size != size

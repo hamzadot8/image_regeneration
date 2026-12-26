@@ -175,7 +175,7 @@ def test_islands_differ_and_the_first_keeps_the_defaults(renderer: CpuRenderer) 
     run = Run(settings(islands=4), renderer)
     run.start()
     finish(run)
-    scales = [island.settings.mutation_scale for island in run._islands]
+    scales = [island.mutation_scale for island in run._islands]
     assert scales[0] == 1 and len(set(scales)) == 4
     assert len({island.best.tobytes() for island in run._islands}) > 1
 
@@ -243,6 +243,21 @@ def test_stop_before_the_first_picture(renderer: CpuRenderer) -> None:
     assert finish(run).genes is None
 
 
+def test_stop_while_starting(renderer: CpuRenderer) -> None:
+    run = Run(settings(), renderer)
+    run._threads = [threading.Thread()]  # `start` has listed it but not started it yet
+    assert run.stop() is None
+
+
+def test_pause_before_start_does_not_count(renderer: CpuRenderer) -> None:
+    run = Run(settings(generations=200), renderer)
+    run.pause()
+    run._paused_at -= 100  # as if it was a while ago
+    run.start()
+    run.resume()
+    assert finish(run).elapsed >= 0
+
+
 def test_unread_updates_never_block(
     renderer: CpuRenderer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -259,13 +274,17 @@ def test_unread_updates_never_block(
 
 @pytest.mark.parametrize("fails", ["__init__", "evolve"])
 def test_an_error_in_one_island_ends_the_run(
-    renderer: CpuRenderer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fails: str
+    renderer: CpuRenderer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+    fails: str,
 ) -> None:
     original = getattr(Island, fails)
 
     def fail(self: Island, *args: object) -> None:
-        chosen = args[0] if fails == "__init__" else self.settings
-        if chosen.mutation_scale == islands.MUTATION_SCALES[1]:
+        scale = args[3] if fails == "__init__" else self.mutation_scale
+        if scale == islands.MUTATION_SCALES[1]:
             raise MemoryError("no room")
         original(self, *args)
 
@@ -274,9 +293,12 @@ def test_an_error_in_one_island_ends_the_run(
     run.start()
     assert isinstance(finish(run).error, MemoryError)
 
-    argv = [str(LANDSCAPE), *map(str, BLOCKS), "-o", str(tmp_path / "a.png")]
-    with pytest.raises(MemoryError, match="no room"):
+    if fails == "evolve":  # so there is a picture to save
+        output = tmp_path / "a.png"
+        argv = [str(LANDSCAPE), *map(str, BLOCKS), "-o", str(output)]
         main([*argv, "--resolution", "96", "--block-count", "80"])
+        assert output.exists()
+        assert "no room" in caplog.text
 
 
 def test_an_error_while_scoring_still_ends_the_run(
