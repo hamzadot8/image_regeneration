@@ -21,6 +21,8 @@ uv pip install -r requirements.txt
 
 The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs. It can drop when the size grows, because finer detail starts to count. A default run takes about a minute. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
 
+When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at any zoom. Large exports open fastest in Chrome.
+
 Add `--help` to see every setting.
 
 ## Test
