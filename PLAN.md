@@ -57,7 +57,8 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `genes` | Gene layout and random individuals |
 | `renderers` | CPU and GPU rendering and scoring behind one interface |
 | `engine` | Selection, crossover, mutation for one island |
-| `islands` | Run all islands, migrate, pause, stop, checkpoint |
+| `islands` | Run all islands, migrate, pause, stop, keep the history |
+| `checkpoint` | Save the latest run to one file and load it again |
 | `export` | High-resolution PNG and SVG from genes |
 | `ui` | Tkinter window; talks to `islands` only through a bounded queue |
 
@@ -100,8 +101,8 @@ Tests ship inside the slice they cover.
 - **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
 - **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
 - **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
-- **Checkpoints:** saved every 10 seconds, latest run only, with a "Resume last run" button.
-- **History:** genes of the best individual at up to 200 points in the run, redrawn when the slider moves.
+- **Checkpoints:** saved every 10 seconds and at the end, latest run only, with a "Resume last run" button. The file holds copies of the images. A resumed run ends with the same picture as an uninterrupted one. Resuming a finished run only saves its picture again.
+- **History:** genes of the best individual at up to 200 points in the run (fewer above about 8900 blocks, to keep checkpoints small), redrawn when the slider moves.
 - **Starter blocks:** triangles, a circle and a square. More blocks come from the user.
 - **Platform:** macOS on Apple silicon. Windows, Linux and CUDA are out of scope for now. Tests run locally, with no GitHub Actions.
 - **Start:** one terminal command.

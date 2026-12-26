@@ -1,14 +1,20 @@
-"""Command line entry point: python -m image_regeneration TARGET BLOCK... -o OUTPUT."""
+"""Command line entry point.
+
+python -m image_regeneration TARGET BLOCK... -o OUTPUT
+python -m image_regeneration --resume -o OUTPUT
+"""
 
 import argparse
 import logging
 import math
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 import numpy as np
 
+from image_regeneration import checkpoint
 from image_regeneration.config import InputError, Settings
 from image_regeneration.export import save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
@@ -20,15 +26,30 @@ LOG_SECONDS = 2
 logger = logging.getLogger("image_regeneration")
 
 
-def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m image_regeneration",
         description="Rebuild a target picture out of tinted, overlapping blocks.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("-o", "--output", type=Path, required=True, help="PNG or SVG file to write")
+    parser.add_argument(
+        "--output-size",
+        type=int,
+        default=argparse.SUPPRESS,
+        help="longest side of the saved picture in pixels (default: the size of the final stage)",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="continue the latest run, with its images and settings; takes only the options above",
+    )
+    if "--resume" in argv:
+        # Without the other arguments, giving one is an error instead of being ignored.
+        return parser.parse_args(argv)
     parser.add_argument("target", type=Path, help="PNG, JPG or SVG picture to rebuild")
     parser.add_argument("blocks", type=Path, nargs="+", help="PNG or SVG block images")
-    parser.add_argument("-o", "--output", type=Path, required=True, help="PNG or SVG file to write")
     parser.add_argument(
         "--block-count", type=int, default=Settings.block_count, help="number of blocks"
     )
@@ -37,12 +58,6 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         type=int,
         default=Settings.resolution,
         help="longest side in pixels in the final stage",
-    )
-    parser.add_argument(
-        "--output-size",
-        type=int,
-        default=argparse.SUPPRESS,
-        help="longest side of the saved picture in pixels (default: the size of the final stage)",
     )
     parser.add_argument(
         "--generations", type=int, default=Settings.generations, help="length of the run"
@@ -92,12 +107,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def _check_output(args: argparse.Namespace) -> None:
+def _check_output(output: Path, inputs: list[Path]) -> None:
     """Raise InputError for an output that cannot be saved, before a long run is wasted."""
-    output: Path = args.output
     try:
         # samefile also catches the same name in another case, which macOS treats as one file.
-        if output.exists() and any(output.samefile(path) for path in (args.target, *args.blocks)):
+        if output.exists() and any(output.samefile(path) for path in inputs):
             raise InputError(f"Output would overwrite an input image: {output}")
         if output.is_dir():
             raise InputError(f"Cannot write {output}: it is a folder")
@@ -107,9 +121,11 @@ def _check_output(args: argparse.Namespace) -> None:
         raise InputError(f"Cannot write {output}: missing folder or no permission")
 
 
-def _evolve(settings: Settings, renderer: CpuRenderer) -> np.ndarray:
-    """Return the best genes of a run, logging progress. Ctrl+C ends the run early."""
-    run = Run(settings, renderer)
+def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
+    """Return the best genes of a run and whether it failed, logging progress.
+
+    Ctrl+C ends the run early.
+    """
     logged, size = -math.inf, 0
     try:
         run.start()
@@ -121,7 +137,7 @@ def _evolve(settings: Settings, renderer: CpuRenderer) -> np.ndarray:
                 logger.error(
                     "The run failed, saving the best picture so far", exc_info=update.error
                 )
-                return update.genes
+                return update.genes, True
             if (
                 update.finished
                 or update.size != size
@@ -131,25 +147,27 @@ def _evolve(settings: Settings, renderer: CpuRenderer) -> np.ndarray:
                 logger.info(
                     "Generation %d of %d at %d px: similarity %.1f%%, %d generations/s",
                     update.generation,
-                    settings.generations,
+                    generations,
                     update.size,
                     update.similarity * 100,
                     update.generations_per_second,
                 )
             if update.finished:
-                return update.genes
+                return update.genes, False
     except KeyboardInterrupt:
         genes = run.stop()
         if genes is None:
             raise
-        logger.info("Stopped early, saving the best picture so far")
-        return genes
+        logger.info("Stopped early, saving the best picture so far. --resume continues this run")
+        return genes, False
     finally:
         run.stop()
 
 
-def _run(args: argparse.Namespace) -> None:
-    """Evolve all islands and save the best individual."""
+def _load_inputs(
+    args: argparse.Namespace,
+) -> tuple[Settings, CpuRenderer, list[tuple[str, bytes]]]:
+    """Return a new run's settings, renderer and original block files."""
     settings = Settings(
         block_count=args.block_count,
         resolution=args.resolution,
@@ -163,39 +181,57 @@ def _run(args: argparse.Namespace) -> None:
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
+    renderer = CpuRenderer(
+        load_target(args.target, settings.resolution), load_blocks(args.blocks)
+    )
+    return settings, renderer, [(path.name, path.read_bytes()) for path in args.blocks]
+
+
+def _run(args: argparse.Namespace) -> int:
+    """Evolve all islands, save the best individual and return the exit code."""
     output_type = args.output.suffix.lower()
     if output_type not in (".png", ".svg"):
         raise InputError(f"Output must be a .png or .svg file, got {args.output}")
-
-    renderer = CpuRenderer(
-        load_target(args.target, settings.resolution), load_blocks(args.blocks)
+    resume = "resume" in args
+    settings, renderer, block_files, state = (
+        checkpoint.load() if resume else (*_load_inputs(args), None)
     )
     output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
-    _check_output(args)
-    svg_blocks = load_svg_blocks(args.blocks) if output_type == ".svg" else []
+    _check_output(args.output, [] if resume else [args.target, *args.blocks])
+    if output_type == ".png":
+        svg_blocks = []
+    elif resume:
+        svg_blocks = checkpoint.svg_blocks(block_files)
+    else:
+        svg_blocks = load_svg_blocks(args.blocks)
 
-    genes = _evolve(settings, renderer)
+    if state:
+        logger.info(
+            "Resuming at generation %d of %d", state.history[-1].generation, settings.generations
+        )
+    run = Run(settings, renderer, state, partial(checkpoint.save, settings, renderer, block_files))
+    genes, failed = _evolve(run, settings.generations)
     if output_type == ".svg":
         save_svg(renderer, svg_blocks, genes, output_size, args.output)
     else:
         save_png(renderer, genes, output_size, args.output)
     logger.info("Saved %s", args.output)
+    return int(failed)
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run the command line and return its exit code."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
-        _run(_parse_args(argv))
+        return _run(_parse_args(sys.argv[1:] if argv is None else argv))
     except InputError as error:
         logger.error("Error: %s", error)
         return 1
     except KeyboardInterrupt:
         logger.info("Stopped, nothing was saved")
         return 130
-    return 0
 
 
 if __name__ == "__main__":

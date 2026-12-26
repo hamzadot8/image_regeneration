@@ -1,0 +1,178 @@
+"""Save the latest run to one file and load it again.
+
+The file is an .npz with the arrays and a JSON text for everything else. It holds copies of
+the images, so a run can continue after the original files have moved.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import tempfile
+from collections.abc import Sequence
+from dataclasses import asdict
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+
+from image_regeneration.config import InputError, Settings
+from image_regeneration.engine import IslandState
+from image_regeneration.genes import GENE_SIZE
+from image_regeneration.images import SvgBlock, load_svg_blocks
+from image_regeneration.islands import HistoryPoint, RunState
+from image_regeneration.renderers import CpuRenderer
+
+VERSION = 1  # raise it when the file's content or the meaning of the genes changes
+
+
+class Checkpoint(NamedTuple):
+    """Everything needed to continue a run and export its picture."""
+
+    settings: Settings
+    renderer: CpuRenderer
+    block_files: Sequence[tuple[str, bytes]]  # name and content of each original block image
+    state: RunState
+
+
+def checkpoint_path() -> Path:
+    """Return the file of the latest run. IMAGE_REGENERATION_DATA can name another folder."""
+    folder = os.environ.get("IMAGE_REGENERATION_DATA")
+    return (
+        Path(folder)
+        if folder
+        else Path.home() / "Library" / "Application Support" / "image-regeneration"
+    ) / "last-run.npz"
+
+
+def save(
+    settings: Settings,
+    renderer: CpuRenderer,
+    block_files: Sequence[tuple[str, bytes]],
+    state: RunState,
+) -> None:
+    """Replace the checkpoint. If this fails or is cut short, the previous one stays intact."""
+    details = {
+        "version": VERSION,
+        "settings": asdict(settings),
+        "texture_levels": len(renderer.blocks),
+        "block_names": [name for name, _ in block_files],
+        "goal": state.goal,
+        "elapsed": state.elapsed,
+        "generations": [island.generation for island in state.islands],
+        "randoms": [island.random for island in state.islands],
+        "history": [point[:3] for point in state.history],
+    }
+    arrays = {
+        "details": np.frombuffer(json.dumps(details).encode(), np.uint8),
+        # Targets come from 8-bit pictures, so this loses nothing.
+        "target": (renderer.target * 255).round().astype(np.uint8),
+        "populations": np.stack([island.population for island in state.islands]),
+        "errors": np.stack([island.errors for island in state.islands]),
+        "history_genes": np.stack([point.genes for point in state.history]),
+    }
+    for level, textures in enumerate(renderer.blocks):
+        arrays[f"textures{level}"] = textures
+    for index, (_, content) in enumerate(block_files):
+        arrays[f"block_file{index}"] = np.frombuffer(content, np.uint8)
+
+    path = checkpoint_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = path.with_suffix(".tmp")
+    folder = os.open(path.parent, os.O_RDONLY)
+    try:
+        # Two runs at once must not write to the same unfinished file. Closing unlocks.
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        try:
+            with unfinished.open("wb") as file:
+                np.savez(file, allow_pickle=False, **arrays)
+                file.flush()
+                # On macOS, fsync alone can leave the data in the drive's own cache.
+                fcntl.fcntl(file, fcntl.F_FULLFSYNC)
+            unfinished.replace(path)
+        except BaseException:
+            unfinished.unlink(missing_ok=True)  # a full disk needs the space back
+            raise
+    finally:
+        os.close(folder)
+
+
+def load() -> Checkpoint:
+    """Return the latest run. Raise InputError if there is none or it cannot be used."""
+    path = checkpoint_path()
+    try:
+        with path.open("rb") as file, np.load(file, allow_pickle=False) as arrays:
+            # Loading an array skips its checksum if damage made the array look smaller.
+            if damaged := arrays.zip.testzip():
+                raise ValueError(f"wrong checksum for {damaged}")
+            # The file is as it was written, so an error now means different content.
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                details = json.loads(arrays["details"].tobytes())
+                if details["version"] == VERSION:
+                    return _checkpoint(details, arrays)
+    except FileNotFoundError as error:
+        raise InputError("There is no earlier run to resume.") from error
+    except PermissionError as error:
+        raise InputError(f"Cannot read the last run, {path}: {error.strerror}") from error
+    # Damage can surface as almost any error, depending on where it is.
+    except Exception as error:
+        raise InputError(
+            f"The last run cannot be resumed because its file is damaged: {path} ({error})"
+        ) from error
+    raise InputError(
+        f"The last run cannot be resumed because another version of this app saved it: {path}"
+    )
+
+
+def svg_blocks(block_files: Sequence[tuple[str, bytes]]) -> list[SvgBlock]:
+    """Return `load_svg_blocks` of a checkpoint's block files."""
+    with tempfile.TemporaryDirectory() as folder:
+        paths = []
+        for index, (name, content) in enumerate(block_files):
+            # Files from different folders can share a name.
+            path = Path(folder, str(index), name)
+            path.parent.mkdir()
+            path.write_bytes(content)
+            paths.append(path)
+        return load_svg_blocks(paths)
+
+
+def _checkpoint(details: dict, arrays: np.lib.npyio.NpzFile) -> Checkpoint:
+    """Rebuild a run from the content of its file."""
+    settings = Settings(**details["settings"])
+    populations = arrays["populations"]
+    shape = (settings.islands, settings.population, settings.block_count, GENE_SIZE)
+    # Compiled code does not check bounds, so a wrong shape would crash the app.
+    if populations.shape != shape:
+        raise ValueError(f"genes have shape {populations.shape}, not {shape}")
+    return Checkpoint(
+        settings,
+        CpuRenderer(
+            arrays["target"].astype(np.float32) / 255,
+            tuple(arrays[f"textures{level}"] for level in range(details["texture_levels"])),
+        ),
+        [
+            (name, arrays[f"block_file{index}"].tobytes())
+            for index, name in enumerate(details["block_names"])
+        ],
+        RunState(
+            details["goal"],
+            details["elapsed"],
+            [
+                IslandState(*island)
+                for island in zip(
+                    details["generations"],
+                    populations,
+                    arrays["errors"],
+                    details["randoms"],
+                    strict=True,
+                )
+            ],
+            tuple(
+                HistoryPoint(*point, genes)
+                for point, genes in zip(
+                    details["history"], arrays["history_genes"], strict=True
+                )
+            ),
+        ),
+    )

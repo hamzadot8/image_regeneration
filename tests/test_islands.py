@@ -296,7 +296,7 @@ def test_an_error_in_one_island_ends_the_run(
     if fails == "evolve":  # so there is a picture to save
         output = tmp_path / "a.png"
         argv = [str(LANDSCAPE), *map(str, BLOCKS), "-o", str(output)]
-        main([*argv, "--resolution", "96", "--block-count", "80"])
+        assert main([*argv, "--resolution", "96", "--block-count", "80"]) == 1
         assert output.exists()
         assert "no room" in caplog.text
 

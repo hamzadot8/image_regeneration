@@ -25,6 +25,16 @@ When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at
 
 Add `--help` to see every setting.
 
+### Resume the last run
+
+```sh
+.venv/bin/python -m image_regeneration --resume -o picture.png
+```
+
+This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
+
+The run is saved every 10 seconds and when it stops, to `~/Library/Application Support/image-regeneration/last-run.npz`. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+
 ## Test
 
 ```sh
