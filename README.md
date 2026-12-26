@@ -6,7 +6,7 @@ Status: early. One command evolves several populations in parallel and saves the
 
 ## Setup
 
-Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is nothing else to install: the first `uv run` sets up Python and the libraries.
+Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is nothing else to install: the first `uv run` sets up Python and the libraries. Run every command from this folder.
 
 ## Run
 
