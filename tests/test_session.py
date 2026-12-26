@@ -18,6 +18,7 @@ from image_regeneration import checkpoint, islands, memory, ui
 from image_regeneration.__main__ import main
 from image_regeneration.config import LABELS, Settings
 from image_regeneration.engine import Island
+from image_regeneration.export import save_svg
 from image_regeneration.islands import HistoryPoint, Update
 from image_regeneration.session import (
     SAMPLES,
@@ -413,6 +414,74 @@ def test_a_slow_drawing_blocks_nothing_and_can_be_stopped(
     assert time.perf_counter() - started < 0.5 and not children()
 
 
+def test_a_resumed_run_exports_the_shown_moment_as_an_svg_without_its_files(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session(ENDLESS)
+    block = tmp_path / "own.SVG"
+    block.write_bytes((SAMPLES / "blocks" / "circle.svg").read_bytes())
+    session.add_blocks([block])
+    wait(session, ready(session))
+    assert not session.not_svg and not session.can_export_svg
+    session.start()
+    wait(session, lambda: len(session.history) > 2)
+    session.stop()
+    wait(session, ready(session))
+    session.close()
+    block.unlink()
+
+    session = open_session()
+    session.resume_last()
+    wait(session, lambda: session.phase is Phase.RUNNING)
+    assert not session.can_export_svg
+    session.stop()
+    wait(session, ready(session))
+    moment = session.history[0]
+    session.look_at(moment.generation)
+    assert session.can_export_svg
+    session.export(tmp_path / "picture.svg", 4096)
+    assert session.phase is Phase.SAVING
+    wait(session, ready(session))
+    assert session.message == (
+        f"Saved generation {moment.generation:,} as picture.svg. "
+        "Large SVGs open fastest in Chrome."
+    )
+    # The same file as the command line makes from the saved run, for this moment.
+    last = checkpoint.load()
+    save_svg(
+        last.renderer,
+        checkpoint.svg_blocks(last.block_files),
+        moment.genes,
+        96,
+        tmp_path / "expected.svg",
+    )
+    assert (tmp_path / "picture.svg").read_text() == (tmp_path / "expected.svg").read_text()
+
+
+def test_the_blocks_of_the_shown_run_decide_about_an_svg(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session()
+    photo = tmp_path / "photo.png"
+    Image.new("RGB", (8, 8), "red").save(photo)
+    session.add_blocks([photo])
+    wait(session, ready(session))
+    assert session.not_svg == "photo.png"
+    session.start()
+    wait(session, ready(session))
+    session.remove_block(5)
+    assert session.can_export and not session.can_export_svg and session.not_svg == "photo.png"
+    # Someone can still type such a name for a PNG.
+    session.export(tmp_path / "picture.svg", 100)
+    wait(session, ready(session))
+    assert session.failed and "block photo.png is not an SVG" in session.message
+    assert not (tmp_path / "picture.svg").exists()
+
+    session.start()
+    wait(session, ready(session))
+    assert session.can_export_svg and not session.not_svg
+
+
 def test_bad_files_are_explained_and_change_nothing(
     open_session: Callable[..., Session], tmp_path: Path
 ) -> None:
@@ -430,22 +499,29 @@ def test_bad_files_are_explained_and_change_nothing(
     assert (session.target, session.blocks) == before and session.can_start
 
 
-@pytest.mark.parametrize("name", ["target.png", "picture.jpg", "missing/picture.png"])
+@pytest.mark.parametrize(
+    "name", ["target.png", "picture.jpg", "missing/picture.png", "block.svg", "BLOCK.svg"]
+)
 def test_export_refuses_a_bad_place(
     open_session: Callable[..., Session], tmp_path: Path, name: str
 ) -> None:
     session = open_session()
     target = tmp_path / "target.png"
     Image.new("RGB", (30, 20), "red").save(target)
-    original = target.read_bytes()
+    block = tmp_path / "block.svg"
+    block.write_bytes((SAMPLES / "blocks" / "circle.svg").read_bytes())
+    originals = target.read_bytes(), block.read_bytes()
     session.choose_target(target)
+    wait(session, ready(session))
+    session.add_blocks([block])
     wait(session, ready(session))
     session.start()
     wait(session, ready(session))
     session.export(tmp_path / name, 100)
     wait(session, ready(session))
     assert session.failed and session.can_export
-    assert target.read_bytes() == original and not (tmp_path / "picture.jpg").exists()
+    assert (target.read_bytes(), block.read_bytes()) == originals
+    assert not (tmp_path / "picture.jpg").exists()
 
 
 def test_an_error_in_a_run_is_shown_and_keeps_the_best(

@@ -24,7 +24,7 @@ from PIL import Image
 from image_regeneration import checkpoint, memory
 from image_regeneration.config import LABELS, InputError, Settings, unmet_limits
 from image_regeneration.engine import smaller_stages
-from image_regeneration.export import check_output, save_png
+from image_regeneration.export import check_output, save_png, save_svg
 from image_regeneration.images import (
     TEXTURE_SIZE,
     Blocks,
@@ -255,6 +255,18 @@ class Session:
     def can_export(self) -> bool:
         """Whether a run has ended with a picture. A running one would change meanwhile."""
         return self.phase is Phase.READY and self.update is not None
+
+    @property
+    def can_export_svg(self) -> bool:
+        """Whether the picture can also be saved as an SVG."""
+        return self.can_export and not self.not_svg
+
+    @property
+    def not_svg(self) -> str:
+        """The name of a block that rules out an SVG, if any. The run that is shown decides."""
+        blocks = self._shown.blocks if self._shown else self.blocks
+        names = (block.path.name for block in blocks if block.path.suffix.lower() != ".svg")
+        return next(names, "")
 
     @property
     def loses_long_run(self) -> bool:
@@ -500,16 +512,19 @@ class Session:
                 self._worker.submit(self._run.stop)
 
     def export(self, path: Path, size: int) -> None:
-        """Save the picture that is shown as a PNG with `size` as its longest side."""
+        """Save the picture that is shown as a PNG or an SVG, depending on the name.
+
+        `size` is the longest side of a PNG. An SVG has no pixels.
+        """
         if self.can_export:
             self._begin(Phase.SAVING, f"Saving {path.name}…")
-            renderer, genes = self._shown.renderer, self.shown.genes
-            inputs = [self._shown.target.path, *(block.path for block in self._shown.blocks)]
+            setup, genes = self._shown, self.shown.genes
             what = f"generation {self.moment.generation:,} as " if self.moment else ""
+            hint = ". Large SVGs open fastest in Chrome." if path.suffix.lower() == ".svg" else ""
             self._submit(
-                lambda: _export(renderer, genes, size, path, inputs),
-                lambda _: self._begin(Phase.READY, f"Saved {what}{path.name}"),
-                [path, *inputs],
+                lambda: _export(setup, genes, size, path),
+                lambda _: self._begin(Phase.READY, f"Saved {what}{path.name}{hint}"),
+                [path, setup.target.path, *(block.path for block in setup.blocks)],
             )
 
     def poll(self) -> bool:
@@ -1099,13 +1114,17 @@ def _render(
     return renderer.render(np.stack(genes), pixels_per_point * width, pixels_per_point * height)
 
 
-def _export(
-    renderer: CpuRenderer, genes: np.ndarray, size: int, path: Path, inputs: list[Path]
-) -> None:
-    if path.suffix.lower() != ".png":
-        raise InputError(f"Choose a name that ends in .png, not {path.name}")
-    check_output(path, inputs)
-    save_png(renderer, genes, size, path)
+def _export(setup: Setup, genes: np.ndarray, size: int, path: Path) -> None:
+    file_type = path.suffix.lower()
+    if file_type not in (".png", ".svg"):
+        raise InputError(f"Choose a name that ends in .png or .svg, not {path.name}")
+    check_output(path, [setup.target.path, *(block.path for block in setup.blocks)])
+    if file_type == ".png":
+        save_png(setup.renderer, genes, size, path)
+        return
+    # From what was loaded, because the files can have moved or changed since.
+    blocks = checkpoint.svg_blocks([(block.path, block.content) for block in setup.blocks])
+    save_svg(setup.renderer, blocks, genes, max(setup.renderer.target.shape[:2]), path)
 
 
 def fit(width: int, height: int, room_width: int, room_height: int) -> tuple[int, int]:

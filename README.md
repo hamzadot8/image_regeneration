@@ -1,76 +1,168 @@
 # Image Regeneration
 
-A desktop app that recreates a target image out of smaller "building block" images, using a genetic algorithm.
+A Mac app that rebuilds a picture out of many small images. You choose a target picture and some "building blocks", such as triangles, circles or your own drawings. The app places, turns, resizes and recolors thousands of copies until together they look like the target. It finds the arrangement by trial and error, with a genetic algorithm.
 
-Status: early. A window shows several populations evolving in parallel and exports the best picture. See [PLAN.md](PLAN.md).
+![The window after a run. The target is on the left and the picture made of blocks on the right.](docs/window.png)
+
+A result with the sample landscape and blocks:
+
+![A lake with mountains, trees and a sun, made of overlapping triangles, squares and circles.](docs/landscape.jpg)
 
 ## Setup
 
-Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is nothing else to install: the first `uv run` sets up Python and the libraries. Run every command from this folder.
-
-## Run
+You need a Mac with Apple silicon (M1 or later) and [uv](https://docs.astral.sh/uv/getting-started/installation/), a free tool that installs the right Python and libraries for you. Open the Terminal app and run these commands one at a time:
 
 ```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+```sh
+git clone https://github.com/hamzadot8/image_regeneration.git
+```
+
+Skip the first one if you have uv. After installing it, open a new Terminal window. If macOS offers to install developer tools for `git`, accept and run the command again.
+
+Then go to the folder and open the app:
+
+```sh
+cd image_regeneration
 uv run python -m image_regeneration
 ```
 
-This opens the window with a sample target and blocks, so Start works right away. The first run after installing or updating compiles code for several seconds before it evolves. Pause lets a run wait without using the CPU. When the run finishes or you press Stop, choose a size and export the picture as a PNG.
+The first start is slower because it downloads Python and the libraries. The first run after that takes some seconds longer to begin, because the app prepares its code for your Mac. Next time, only the last two commands are needed.
 
-On the left are the images and settings:
+## Using the window
 
-- **Blocks** shows each block as it is and as the grey version that gets recolored. Add as many PNG or SVG images as you like. To start over with your own, press Remove all first. Turn off Allow recoloring for blocks that should keep their own colors, or for all of them at once. With the keyboard, the arrow keys go through the list, Space switches recoloring and Delete removes a block.
-- **Settings** explains every setting and marks values that cannot work. The defaults are a good start.
+A sample target and five blocks are already loaded, so you can press **Start** right away.
 
-Above Start, the window shows how much memory the run needs, with a warning when that is a lot for your Mac.
+1. **Choose a target.** Any PNG, JPG or SVG picture works.
+2. **Pick the blocks.** Press Add to choose PNG or SVG images, and Remove all first if you don't want the samples. Images with a transparent background work best, because everything else in them counts as part of the block.
+3. **Decide about colors.** Each block is shown as it is and as the grey version that gets recolored. Turn off **Allow recoloring** to keep a block's own colors, for example for a logo or a photo. The switch at the top changes all blocks at once. If no block may be recolored, the picture can only use the colors the blocks already have. With the keyboard, the arrow keys go through the list, Space switches recoloring and Delete removes a block.
+4. **Change settings if you like.** The defaults are a good start. See [Settings](#settings).
+5. **Press Start** and watch. A default run takes about half a minute on an M2 Pro. You can pause at any time, and a paused run does not use the CPU. Stop ends the run and keeps the best picture so far.
 
-Below the pictures, the window shows the best picture of each island and how the similarity has improved. Move the History slider to look at an earlier picture while the run goes on, and press Back to live to return. After the run, Export saves the picture that is shown, so an earlier one if the slider points at it. A low window hides the island pictures first and then the chart.
+Above Start you see how much memory the run needs. The app warns you when that is a lot for your Mac, and refuses a run that cannot fit.
 
-The latest run is saved while it goes on and when it ends. Resume last run continues it with its own images and settings, also after closing the window. Only one run is kept, so a new one replaces it. The window asks first if the last one evolved for 5 minutes or more. It also asks before resuming would replace images or settings that you changed.
+**History.** Drag the slider to see how the picture looked earlier. The run goes on meanwhile, and Back to live returns to it. Below the slider are the best picture of each island ([what is an island?](#how-it-works)) and a chart of the similarity. A low window hides these two.
 
-### Command line
+**Export.** When the run has finished or stopped, export the picture that is shown. If the slider is at an earlier moment, you get that one.
 
-With arguments, the same command works without a window:
+- **Export PNG** saves an ordinary picture with the longest side you choose. It is drawn again from the blocks, so it is sharp at any size.
+- **Export SVG** saves a drawing that you can enlarge without limit. It needs blocks that are all SVGs. Otherwise the button is off, and the text beside it names a block that is not. Large SVGs open fastest in Chrome.
+
+**Resume last run.** The app saves a run while it goes on, so you can close the window and continue later. The button brings back the run with its own images and settings, even if you have moved the files. For a finished run it says Open last run, which is useful to export it again. Only the latest run is kept. The app asks before replacing one that evolved for 5 minutes or more, and before the last run replaces images or settings you have changed.
+
+## Settings
+
+All of these are on the Settings tab, except the last two. The options in the last column are for the [command line](#command-line).
+
+| Setting | Default | What it does and when to change it | Option |
+|---|---|---|---|
+| Generations | 160,000 | Rounds of evolving. Raise it for a better picture, lower it for a quick look. | `--generations` |
+| Block count | 2,000 | How many blocks make up the picture. Raise it for finer details, which takes longer. Lower it so that single blocks stand out. | `--block-count` |
+| Working resolution | 640 px | Longest side of the picture while it evolves. Raise it if small details are missing, which takes longer. A target with fewer pixels evolves at its own size. The export can be larger. | `--resolution` |
+| Smallest block | 3 px | In pixels of the picture while it evolves. Raise it to avoid tiny blocks. | `--min-block-px` |
+| Largest block | 12% | Compared with the longest side of the picture. Raise it for bolder shapes, lower it for an even texture. | `--max-block-fraction 0.12` |
+| Start with target colors | On | New blocks take the target's color at their place. When off, they get random colors, and the picture takes longer to become similar. | `--random-colors` turns it off |
+| Islands | 6 | Groups of pictures that evolve apart from each other. More of them try more ideas, but take longer when there are more than your Mac's free CPU cores. | `--islands` |
+| Island population | 4 | Pictures in each group. Raise it for more variety. Every generation then takes longer. | `--population` |
+| Migration interval | 1,000 | Generations after which each island passes its best picture on. Lower it to spread good pictures sooner, raise it to keep the islands different for longer. | `--migration-interval` |
+| Mutation rate | 1 | Blocks that change in each new picture. Several changes at once are less likely to be an improvement, so 1 is a good value for most pictures. | `--mutated-genes` |
+| Seed | 0 | Starting point of the random numbers. The same seed, images and settings give the same picture again. Change it for another variation. | `--seed` |
+| Allow recoloring | On | On the Blocks tab, for each block. See [Using the window](#using-the-window). | `--keep-colors` turns it off |
+| Export size | 2048 px | Beside Export PNG. The command line uses the size at which the picture evolved unless you set another, up to 4096. | `--output-size` |
+
+### Finer details
+
+If small details matter, lower Largest block to 8% first. That helps more than adding blocks. Then give the run more time. On an M2 Pro, these are good values:
+
+| Time | Block count | Generations | Largest block |
+|---|---|---|---|
+| About 1 minute | 2,000 | 485,000 | 8% |
+| Just under 2 minutes | 3,000 | 650,000 | 8% |
+
+Closing other apps makes every run faster.
+
+## Command line
+
+With arguments, the app works without a window. Give it the target, the blocks and the file to save:
 
 ```sh
 uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
 ```
 
-The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs, always measured at up to 640 px. A default run takes about half a minute on an M2 Pro and leaves at least one CPU core free. Press Ctrl+C to stop early and save the best picture so far. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
-
-When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at any zoom. Large exports open fastest in Chrome.
-
-Each run first logs how much memory it is estimated to need. A run that is heavy for your Mac starts with a warning that names the setting to lower, and one that cannot fit does not start.
-
-Blocks are recolored to fit the target. To show some of them in their original colors, such as a logo or a photo, name them after `--keep-colors`:
+Press Ctrl+C to stop early and save the best picture so far. Name the output `picture.svg` to get an SVG, if all blocks are SVGs. For a quick look, make the run small:
 
 ```sh
-uv run python -m image_regeneration target.jpg blocks/*.svg -o picture.png --keep-colors logo.svg flag.svg
+uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o quick.png --resolution 128 --generations 20000
 ```
 
-Without names, `--keep-colors` applies to all blocks. The picture can then only use the colors they already have.
-
-Add `--help` to see every setting.
-
-### Resume the last run
+To keep the colors of some blocks, name them after `--keep-colors`. Without names, it applies to all blocks:
 
 ```sh
-uv run python -m image_regeneration --resume -o picture.png
+uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png --keep-colors circle.svg square.svg
 ```
 
-This continues the latest run, also one from the window, with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
+Continue the last run, also one from the window, or save the picture of a finished one again in another size or as an SVG:
 
-Runs in the window and on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+```sh
+uv run python -m image_regeneration --resume -o large.png --output-size 4096
+```
 
-## Benchmark
+`--output-size` is the only other option that `--resume` takes, because the run brings its own images and settings. It ends with the same picture as if it had never been interrupted.
+
+Each run first logs how much memory it needs, with the same warnings as the window. This lists all options:
+
+```sh
+uv run python -m image_regeneration --help
+```
+
+## Where the last run is saved
+
+Runs from the window and the command line share one file, `~/Library/Application Support/image-regeneration/last-run.npz`. It is saved every 10 seconds and at the end, and holds copies of your images. A new run replaces it. With two runs at once, it holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to the path of another folder to keep it there.
+
+## Speed
+
+A default run takes about half a minute on an M2 Pro (6 performance and 4 efficiency cores, 32 GB). With all 6 islands, that Mac reached these speeds in several measurements:
+
+| Size of the picture while it evolves | Generations per second |
+|---|---|
+| 128 px | 5,770 to 7,080 |
+| 320 px | 3,280 to 3,760 |
+| 640 px | 1,580 to 1,840 |
+
+Measure your own Mac in under a minute:
 
 ```sh
 uv run python -m image_regeneration.benchmark
 ```
 
-This takes under a minute and reports how many generations per second your Mac reaches with the default settings at 128, 320 and 640 px, for one island and for all of them together. Close other apps first: they slow it down, and it warns when they used the CPU.
+Close other apps first, because they slow it down. The benchmark warns you when they were busy.
 
-## Test
+## How it works
+
+**Genes.** A picture is a list of blocks. Each block has genes for its shape, place, size, rotation, color, transparency and whether it lies above or below the others.
+
+**Selection.** Each round makes a new version of every picture with a small random change. A new version replaces the old one only if it is more similar to the target. Now and then a good picture also replaces a weaker one, or two pictures are mixed.
+
+**Islands.** Several groups of pictures evolve at the same time on different CPU cores. At least one core stays free for your other apps. Because they are apart, they try different ideas. From time to time each one passes its best picture to the next.
+
+**Low to high resolution.** A run starts at 128 px, where a round is quick and the large shapes fall into place. It goes on at 320 px and ends at the working resolution, where the details matter.
+
+**Similarity.** The percentage compares the pixels with the target. 0% is as far off as a plain background in the target's average color, and 100% is an identical picture. A result can look good well below 100%.
+
+[PLAN.md](PLAN.md) has the design decisions and the measurements behind the defaults.
+
+## Not supported
+
+Intel Macs, Windows and Linux. The app also does not use the GPU.
+
+## Tests
 
 ```sh
 uv run python -m pytest
 ```
+
+## License
+
+[MIT](LICENSE)

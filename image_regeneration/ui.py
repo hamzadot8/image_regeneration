@@ -221,8 +221,16 @@ class Window:
             sidebar, self.export_size, self.export_size.get(), *(f"{n} px" for n in EXPORT_SIZES)
         )
         self.sizes.grid(row=6, column=0, sticky="ew", padx=(0, 6))
-        self.export = ttk.Button(sidebar, text="Export…", command=self._export)
+        self.export = ttk.Button(
+            sidebar, text="Export PNG…", command=lambda: self._export("PNG")
+        )
         self.export.grid(row=6, column=1, sticky="ew", padx=(6, 0))
+        self.svg_note = ttk.Label(sidebar, style="Small.TLabel")
+        self.svg_note.grid(row=7, column=0, sticky="w", pady=(8, 0))
+        self.export_svg = ttk.Button(
+            sidebar, text="Export SVG…", command=lambda: self._export("SVG")
+        )
+        self.export_svg.grid(row=7, column=1, sticky="ew", padx=(6, 0), pady=(8, 0))
 
     def _add_pictures(self, main: ttk.Frame) -> None:
         main.columnconfigure((0, 1), weight=1, uniform="half")
@@ -358,17 +366,18 @@ class Window:
         self.session.look_at_newest()
         self._refresh()
 
-    def _export(self) -> None:
+    def _export(self, file_type: Literal["PNG", "SVG"]) -> None:
         """Ask for a place and save the picture that is shown, which can be an earlier one."""
         moment = self.session.moment
         generation = f"-generation-{moment.generation}" if moment else ""
+        extension = f".{file_type.lower()}"
         path = filedialog.asksaveasfilename(
             parent=self.root,
             title="Export picture",
             message=f"Exports generation {moment.generation:,}, as shown" if moment else "",
-            initialfile=f"{self.session.target.stem}-blocks{generation}.png",
-            defaultextension=".png",
-            filetypes=[("PNG", ".png")],
+            initialfile=f"{self.session.target.stem}-blocks{generation}{extension}",
+            defaultextension=extension,
+            filetypes=[(file_type, extension)],
         )
         if path:
             self.session.export(Path(path), int(self.export_size.get().split()[0]))
@@ -420,6 +429,7 @@ class Window:
             (self.stop, session.can_stop or session.can_resume_last),
             (self.sizes, session.can_export),
             (self.export, session.can_export),
+            (self.export_svg, session.can_export_svg),
         ):
             widget.state(["!disabled" if enabled else "disabled"])
         # The next step is the blue button: Start or Resume, then Back to live if needed, then
@@ -455,6 +465,12 @@ class Window:
             self.stop.configure(text="Stop")
             self.last_run.grid_remove()
         self.notice.configure(text=session.notice, image=self.caution if session.is_warning else "")
+        self.svg_note.configure(
+            # Two lines each, so that nothing moves.
+            text=f"Needs SVG blocks,\nnot {shorten(session.not_svg, SIDEBAR_WIDTH // 2 - 60)}"
+            if session.not_svg
+            else "Stays sharp at\nany size"
+        )
         self.blocks.show()
         self.settings.show()
 

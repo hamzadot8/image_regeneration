@@ -1,5 +1,7 @@
 # Plan
 
+This plan is finished. It stays as a record of what was built, in which order and why. The [README](README.md) explains how to use the app.
+
 A Python and Tkinter desktop app for macOS that rebuilds a target image from tinted, rotated, overlapping block images. Speed comes first, and the app must never freeze or overload the computer.
 
 ## Measured before planning
@@ -71,7 +73,7 @@ Libraries: Python 3.13, NumPy, Numba, Pillow and resvg-py.
 
 ## Vertical slices
 
-Each slice can be run and checked by itself.
+The app was built in slices that could each be run and checked by themselves. The numbers are those of the GitHub issues. Number 6, a GPU version, was built and then left out, as explained under Device below.
 
 | # | Slice | After it you can | Needs |
 |---|---|---|---|
@@ -87,9 +89,9 @@ Each slice can be run and checked by itself.
 | 11 | Live details | See island previews, the fitness chart and the history slider | 9 |
 | 12 | SVG export | Export an SVG when all blocks are SVGs | 2 |
 | 21 | Blocks keep their colors | Choose for each block whether it may be recolored | 4 |
-| 13 | README | Set the app up and understand each setting from the README | 7, 10, 11, 12 |
+| 13 | README | Set the app up and understand each setting from the README, and export an SVG from the window | 7, 10, 11, 12 |
 
-Tests ship inside the slice they cover.
+Tests were part of the slice they cover.
 
 ## Decisions
 
