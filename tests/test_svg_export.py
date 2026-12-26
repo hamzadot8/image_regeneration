@@ -79,6 +79,7 @@ def test_svg_matches_png(tmp_path: Path, size: int) -> None:
         'viewBox="0 0 60 40" width="1.5mm" height="1mm" x="9" y="9"',
         'width="60" height="40px"',
         'width="100%"',
+        'viewBox="0 0 -60 -40"',
         "",
     ],
 )
@@ -92,6 +93,49 @@ def test_block_shape_does_not_depend_on_how_its_size_is_written(
     assert (alpha[:85] == 0).all() and (alpha[426:] == 0).all()
 
 
+@pytest.mark.parametrize("unit", [0.01, 1, 500])
+def test_drawing_without_a_size_is_measured(tmp_path: Path, unit: float) -> None:
+    # Drawn at full size, the largest is 30000 x 20000 px and is refused.
+    content = f'<rect width="{60 * unit}" height="{40 * unit}"/>'
+    alpha = load_blocks([save_block(tmp_path / "b.svg", content, "")])[0][0, 1:-1, 1:-1, 1]
+    assert (alpha[86:425] == 1).all()
+    assert (alpha[:84] == 0).all() and (alpha[427:] == 0).all()
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        '<?xml version="1.0" encoding="utf8"?>',
+        '<?xml version="1.0" encoding="gb2312"?>',
+        '<?xml version="1.0" encoding="foo"?>',
+        '\n<?xml version="1.0"?>',
+        "\ufeff",
+    ],
+)
+def test_utf_8_is_read_whatever_the_file_declares(tmp_path: Path, start: str) -> None:
+    path = save_block(tmp_path / "b.svg", '<title>\u00e9</title><rect width="60" height="40"/>')
+    path.write_text(start + path.read_text("utf-8"), "utf-8")
+    assert load_blocks([path])[0].any()
+
+
+def test_impossible_size_is_refused(tmp_path: Path) -> None:
+    path = save_block(tmp_path / "b.svg", "<rect/>", 'width="1e-310" height="1e-310"')
+    with pytest.raises(InputError, match="Cannot read"):
+        load_blocks([path])
+
+
+def test_root_style_and_transform_apply_once(tmp_path: Path) -> None:
+    # Turned half a circle around its center, the left half ends up on the right.
+    path = save_block(
+        tmp_path / "b.svg",
+        '<style>svg{opacity:.5}</style><rect width="30" height="60"/>',
+        'width="600" height="600" viewBox="0 0 60 60" transform="rotate(180)"',
+    )
+    alpha = load_blocks([path])[0][0, 1:-1, 1:-1, 1]
+    assert alpha[:, :255] == pytest.approx(0, abs=0.01)
+    assert alpha[:, 257:] == pytest.approx(0.5, abs=0.01)
+
+
 def test_compressed_svg_is_read(tmp_path: Path) -> None:
     (tmp_path / "b.svg").write_bytes(gzip.compress(SQUARE.read_bytes()))
     assert np.array_equal(load_blocks([tmp_path / "b.svg"])[0], load_blocks([SQUARE])[0])
@@ -103,6 +147,7 @@ def test_nothing_in_a_block_can_run_or_load(tmp_path: Path) -> None:
         '<script>fetch("http://example.com")</script><g onclick="alert(1)">'
         '<text>A<animate attributeName="x" to="9"/>B</text></g>'
         '<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">C</p></foreignObject>'
+        "<style>@-webkit-keyframes f{to{opacity:0}} @keyframes f{to{opacity:0}}</style>"
         '<use xlink:href="http://example.com/d.svg#e"/><rect width="60" height="40"/>',
         'viewBox="0 0 60 40" onload="alert(2)"',
     )
@@ -122,9 +167,9 @@ def test_nothing_in_a_block_can_run_or_load(tmp_path: Path) -> None:
     prefix = "data:image/svg+xml;base64,"
     assert all(image.startswith(prefix) for image in images)
     stored = base64.b64decode(images[0].removeprefix(prefix)).decode()
-    for word in ("script", "foreignObject", "animate ", "onload", "onclick"):
+    for word in ("script", "foreignObject", "animate ", "keyframes", "onload", "onclick"):
         assert word not in stored
-    assert "".join(ElementTree.fromstring(stored).itertext()) == "AB"
+    assert "".join(ElementTree.fromstring(stored).itertext()).startswith("AB")
 
 
 def test_blocks_that_cannot_be_exported_are_refused(tmp_path: Path) -> None:

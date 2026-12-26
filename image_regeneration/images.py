@@ -20,6 +20,7 @@ TEXTURE_SIZE = 512
 SMALLEST_TEXTURE = 4
 LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
+SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 # Tags that make resvg open other files.
 SVG_IMAGES = {"image", "feImage"}
 SVG_ANIMATIONS = {"animate", "animateMotion", "animateTransform", "set"}
@@ -59,48 +60,95 @@ def _svg_length(text: str) -> float | None:
     return float(match[1]) * PIXELS_PER_UNIT[match[2]]
 
 
+def _measure_svg(root: ElementTree.Element) -> tuple[float, float]:
+    """Return the size resvg gives a drawing that does not state one."""
+    tag, root.tag = root.tag, "g"
+    drawing = ElementTree.tostring(root, "unicode")
+    root.tag = tag
+    # Start tiny and zoom in until rounding to whole pixels no longer matters, because a
+    # huge drawing at full size would fill the memory. An empty one never grows.
+    scale = 2.0**-30
+    for _ in range(8):
+        width, height = _draw_svg(
+            f'<svg xmlns="{SVG_NAMESPACE}"><g transform="scale({scale})">{drawing}</g></svg>'
+        ).size
+        zoom = 2 ** int(math.log2(2048 / max(width, height)))
+        if zoom <= 1:
+            break
+        scale *= zoom
+    return width / scale, height / scale
+
+
 def _read_svg(path: Path, size: int) -> str:
     """Return an SVG file as text that resvg and browsers draw alike.
 
-    It is wrapped in an SVG of whole pixels with `size` as the longest side. Parts that
-    resvg skips but a browser would run, animate or show are taken out.
+    The root gets a size in whole pixels, with `size` as the longest side, and a viewBox.
+    Scripts, animations and embedded HTML, which resvg skips, are taken out.
     """
     data = path.read_bytes()
-    root = ElementTree.fromstring(gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data)
+    if data[:2] == b"\x1f\x8b":
+        data = gzip.decompress(data)
+    try:
+        # Like resvg, prefer UTF-8 over the encoding the file declares.
+        root = ElementTree.fromstring(data.decode("utf-8-sig").lstrip())
+    except UnicodeDecodeError:
+        root = ElementTree.fromstring(data)
     if root.tag.rpartition("}")[2] != "svg":
         raise ValueError(f"it starts with <{root.tag}>, not <svg>")
+    if root.tag == "svg":
+        # Browsers need the namespace that resvg can do without.
+        root.set("xmlns", SVG_NAMESPACE)
     for element in list(root.iter()):
         for name in [name for name in element.attrib if name.startswith("on")]:
             del element.attrib[name]
         for child in element.findall("{*}script") + element.findall("{*}foreignObject"):
             element.remove(child)
-        if element.tag.rpartition("}")[2] in SVG_ANIMATIONS:
+        tag = element.tag.rpartition("}")[2]
+        if tag in SVG_ANIMATIONS:
             # Removing it would also remove the text that follows it.
             element.tag = "metadata"
+        elif tag == "style" and element.text:
+            # Without its keyframes, a CSS animation does nothing.
+            element.text = re.sub(r"@(-\w+-)?keyframes", "@unused", element.text, flags=re.I)
 
+    transform = root.attrib.pop("transform", "")
     width, height = _svg_length(root.get("width", "")), _svg_length(root.get("height", ""))
     try:
-        box = [float(number) for number in re.split(r"[\s,]+", root.get("viewBox", "").strip())]
-        ratio = box[2] / box[3]
-    except (ValueError, IndexError, ZeroDivisionError):
-        ratio = 0
-    if ratio > 0:
-        width = width or (height or box[3]) * ratio
+        left, top, box_width, box_height = map(
+            float, re.split(r"[\s,]+", root.get("viewBox", "").strip())
+        )
+    except ValueError:
+        box_width = box_height = 0
+    if box_width > 0 and box_height > 0:
+        ratio = box_width / box_height
+        width = width or (height or box_height) * ratio
         height = height or width / ratio
-    elif not (width and height):
-        # resvg measures the drawing itself.
-        width, height = _draw_svg(ElementTree.tostring(root, "unicode")).size
-    root.set("width", str(width))
-    root.set("height", str(height))
-    # Only a nested SVG has a position.
-    root.attrib.pop("x", None)
-    root.attrib.pop("y", None)
+        fills = math.isclose(width / height, ratio, rel_tol=1e-3)
+    else:
+        if not (width and height):
+            width, height = _measure_svg(root)
+        left, top, box_width, box_height = 0, 0, width, height
+        root.set("viewBox", f"0 0 {width} {height}")
+        fills = True
+    if fills:
+        # Rounding to whole pixels must not leave a gap at the edges.
+        root.set("preserveAspectRatio", "none")
+    if transform:
+        # It turns the whole drawing around its center, in pixels of the stated size. Safari
+        # ignores it on the root, so it moves to a group and into the units of the viewBox.
+        zoom = min(width / box_width, height / box_height)
+        x, y = left + box_width / 2, top + box_height / 2
+        group = ElementTree.Element(
+            f"{{{SVG_NAMESPACE}}}g",
+            transform=f"translate({x} {y}) scale({1 / zoom}) {transform} "
+            f"scale({zoom}) translate({-x} {-y})",
+        )
+        group.extend(root)
+        root[:] = [group]
     scale = size / max(width, height)
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{max(1, round(width * scale))}" '
-        f'height="{max(1, round(height * scale))}" viewBox="0 0 {width} {height}" '
-        f'preserveAspectRatio="none">{ElementTree.tostring(root, "unicode")}</svg>'
-    )
+    root.set("width", str(max(1, round(width * scale))))
+    root.set("height", str(max(1, round(height * scale))))
+    return ElementTree.tostring(root, "unicode")
 
 
 def _load_rgba(path: Path, svg_size: int) -> Image.Image:
@@ -123,6 +171,8 @@ def _load_rgba(path: Path, svg_size: int) -> Image.Image:
         OSError,
         ValueError,
         TypeError,
+        ArithmeticError,
+        LookupError,
         EOFError,
         zlib.error,
         SyntaxError,
