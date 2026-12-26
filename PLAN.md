@@ -1,6 +1,6 @@
 # Plan
 
-A Python and Tkinter desktop app that rebuilds a target image from tinted, rotated, overlapping block images. Speed comes first, and the app must never freeze or overload the computer.
+A Python and Tkinter desktop app for macOS that rebuilds a target image from tinted, rotated, overlapping block images. Speed comes first, and the app must never freeze or overload the computer.
 
 ## Measured before planning
 
@@ -25,9 +25,18 @@ The last three redraw only the area where a child differs from its parent. The f
 | 128 px, 400 | 19 | 49 | 1420 |
 | 256 px, 120 | 20 | 92 | 1568 |
 
-- The Metal kernel scores about 20,000 individuals per second. The CPU with partial redraw scores about 54,000 (6 x 10 x 907). Block sizes differ a little between the two runs.
-- Metal and CPU pixels match to 3.3e-6.
-- CUDA, Windows, Linux and photo targets have not been measured.
+Metal and CPU pixels match to 3.3e-6.
+
+**Changed area only, 60 individuals, 400 blocks, milliseconds per generation**
+
+| Size | GPU | CPU, 1 core | CPU, 8 threads (estimate) |
+|---|---|---|---|
+| 128 px | 1.5 | 2.2 | 0.4 |
+| 256 px | 1.4 | 6.4 | 1.1 |
+| 512 px | 2.6 | 22 | 3.6 |
+| 1000 px | 6.2 | 81 | 13 |
+
+The CPU wins at small sizes and the GPU from about 512 px. These children have one mutated gene and no crossover. Crossover children need close to a full redraw.
 
 ## Modules
 
@@ -51,22 +60,37 @@ Each slice can be run and checked by itself.
 
 | # | Slice | After it you can | Needs |
 |---|---|---|---|
-| 1 | First picture | Give a target and blocks on the command line and get a scored PNG of randomly placed blocks. Includes sample images. | - |
+| 1 | First picture | Give a target and blocks on the command line and get a scored PNG of randomly placed blocks. Includes a sample target and triangle blocks. | - |
 | 2 | One island evolves | Watch similarity climb over a run, in both color modes, and get a sharp PNG re-rendered from genes | 1 |
 | 3 | Low to high resolution | Evolve small first, then refine, with everyone re-scored at each step | 2 |
 | 4 | Many islands | Run islands in parallel with migration, stop quickly and leave nothing behind | 2 |
 | 5 | Checkpoint and resume | Stop a run and continue it later | 3, 4 |
-| 6 | Apple GPU | Choose the device, with smaller batches and then CPU if memory runs out | 4 |
-| 7 | Benchmark | Get CPU and GPU generations per second, with the biggest bottleneck fixed | 3, 6 |
-| 8 | Memory check | See a warning before a run that is too heavy | 4, 6 |
+| 6 | Apple GPU | Choose the device, with smaller batches and then CPU if memory runs out | 3, 4 |
+| 7 | Benchmark | Get CPU and GPU generations per second, with the biggest bottleneck fixed | 6 |
+| 8 | Memory check | See a warning before a run that is too heavy | 6 |
 | 9 | First window | Pick images, start, watch target and best side by side, stop | 4 |
-| 10 | Full settings and controls | Change every setting, see thumbnails and warnings, pause and resume | 5, 6, 8, 9 |
+| 10 | Full settings and controls | Change every setting, see thumbnails and warnings, pause and resume | 5, 8, 9 |
 | 11 | Live details | See island previews, the fitness chart and the history slider | 9 |
 | 12 | SVG export | Export an SVG when all blocks are SVGs | 2 |
 | 13 | README | Set the app up and understand each setting from the README | 7, 10, 11, 12 |
 
 Tests ship inside the slice they cover.
 
-## Open decisions
+## Decisions
 
-These are settled in the grilling session before any ticket is created: evolution defaults, the role of the GPU, CUDA, threads or processes, the similarity formula, license, and how work gets merged.
+- **Targets:** any picture, such as landscapes, faces or animals. No tuning for one kind.
+- **Size:** evolution starts small for speed and finishes at about 640 px on the longest side.
+- **Evolution:** 6 islands of 10 individuals, one gene mutated per child, tens of thousands of generations. All adjustable.
+- **Crossover:** 20% of children in the small stages, off in the final large stage, where a crossover child costs almost a full redraw.
+- **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
+- **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
+- **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
+- **Checkpoints:** saved every 10 seconds, latest run only, with a "Resume last run" button.
+- **History:** genes of the best individual at up to 200 points in the run, redrawn when the slider moves.
+- **Starter blocks:** triangles. More blocks come from the user.
+- **Platform:** macOS on Apple silicon. Windows, Linux and CUDA are out of scope for now. Tests run locally, with no GitHub Actions.
+- **Start:** one terminal command.
+- **License:** MIT.
+- **Merging:** one pull request per ticket, merged after an independent review and passing tests.
+
+Still open until the 640 px photo test finishes: resolution steps, number of blocks, block sizes and total generations.
