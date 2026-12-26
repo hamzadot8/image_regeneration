@@ -14,9 +14,18 @@ Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is noth
 uv run python -m image_regeneration
 ```
 
-This opens the window with a sample target and blocks, so Start works right away. The first run after installing or updating compiles code for several seconds before it evolves. When the run finishes or you press Stop, choose a size and export the picture as a PNG.
+This opens the window with a sample target and blocks, so Start works right away. The first run after installing or updating compiles code for several seconds before it evolves. Pause lets a run wait without using the CPU. When the run finishes or you press Stop, choose a size and export the picture as a PNG.
+
+On the left are the images and settings:
+
+- **Blocks** shows each block as it is and as the grey version that gets recolored. Add as many PNG or SVG images as you like. To start over with your own, press Remove all first. Turn off Allow recoloring for blocks that should keep their own colors, or for all of them at once. With the keyboard, the arrow keys go through the list, Space switches recoloring and Delete removes a block.
+- **Settings** explains every setting and marks values that cannot work. The defaults are a good start.
+
+Above Start, the window shows how much memory the run needs, with a warning when that is a lot for your Mac.
 
 Below the pictures, the window shows the best picture of each island and how the similarity has improved. Move the History slider to look at an earlier picture while the run goes on, and press Back to live to return. After the run, Export saves the picture that is shown, so an earlier one if the slider points at it. A low window hides the island pictures first and then the chart.
+
+The latest run is saved while it goes on and when it ends. Resume last run continues it with its own images and settings, also after closing the window. Only one run is kept, so a new one replaces it. The window asks first if the last one evolved for 5 minutes or more.
 
 ### Command line
 
@@ -48,9 +57,9 @@ Add `--help` to see every setting.
 uv run python -m image_regeneration --resume -o picture.png
 ```
 
-This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
+This continues the latest run, also one from the window, with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
 
-Runs on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. Runs in the window are not saved yet. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+Runs in the window and on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
 
 ## Test
 

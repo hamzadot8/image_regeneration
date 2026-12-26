@@ -36,6 +36,15 @@ class Checkpoint(NamedTuple):
     state: RunState
 
 
+class Summary(NamedTuple):
+    """What the latest run is, for offering to resume it."""
+
+    target: str  # file name
+    generation: int
+    generations: int
+    elapsed: float
+
+
 def checkpoint_path() -> Path:
     """Return the file of the latest run. IMAGE_REGENERATION_DATA can name another folder."""
     folder = os.environ.get("IMAGE_REGENERATION_DATA")
@@ -99,6 +108,24 @@ def save(
             raise
     finally:
         os.close(folder)
+
+
+def summary() -> Summary | None:
+    """Return what the latest run is without loading it, or None if there is none to resume."""
+    try:
+        with np.load(checkpoint_path(), allow_pickle=False) as arrays:
+            details = json.loads(arrays["details"].tobytes())
+        if details["version"] != VERSION:
+            return None
+        return Summary(
+            Path(details["target_path"]).name,
+            details["history"][-1][0],
+            details["settings"]["generations"],
+            details["elapsed"],
+        )
+    # Damage can surface as almost any error, and `load` explains it.
+    except Exception:
+        return None
 
 
 def load() -> Checkpoint:

@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from image_regeneration import islands, ui
+from image_regeneration import checkpoint, islands, memory, ui
 from image_regeneration.__main__ import main
 from image_regeneration.config import Settings
 from image_regeneration.engine import Island
@@ -23,6 +23,7 @@ from image_regeneration.session import (
     SAMPLES,
     Phase,
     Session,
+    Setup,
     bends,
     clock,
     fit,
@@ -121,8 +122,10 @@ def test_pictures_skip_to_the_newest_update(open_session: Callable[..., Session]
         assert may_draw.wait(10)
         return np.zeros((1, height, width, 3), np.float32)
 
-    session._next_renderer = SimpleNamespace(render=render, target=np.empty((400, 640, 3)))
-    session._run = SimpleNamespace(updates=queue.Queue(), history=(), stop=lambda: None)
+    renderer = SimpleNamespace(render=render, target=np.empty((400, 640, 3)))
+    session._next = Setup(session.settings, session.target, session.blocks, renderer)
+    nothing = lambda: None  # noqa: E731
+    session._run = SimpleNamespace(updates=queue.Queue(), history=(), stop=nothing, wait=nothing)
     session.phase = Phase.PREPARING
     session._run.updates.put(update(0))
     session.poll()
@@ -198,7 +201,7 @@ def test_export_saves_the_moment_that_is_shown(
     wait(session, ready(session))
     assert session.message == f"Saved generation {moment.generation:,} as picture.png"
     with Image.open(tmp_path / "picture.png") as picture:
-        expected = session._renderer.render(moment.genes[np.newaxis], 90, 60)[0]
+        expected = session._shown.renderer.render(moment.genes[np.newaxis], 90, 60)[0]
         assert np.array_equal(np.asarray(picture), (expected * 255).round())
 
     session.start()
@@ -224,7 +227,7 @@ def test_previews_show_as_many_islands_as_fit_and_the_best(
     with Image.open(session.previews.picture.path) as picture:
         assert picture.size == (188, 40)  # 30 + 34 + 30 points on Retina
         for left, island in zip((0, 128), session.previews.islands):
-            expected = session._renderer.render(
+            expected = session._shown.renderer.render(
                 session.update.island_genes[island][np.newaxis], 60, 40
             )[0]
             shown = np.asarray(picture)[:, left : left + 60] / 255
@@ -237,7 +240,9 @@ def test_previews_show_as_many_islands_as_fit_and_the_best(
 def test_steps_begin_where_the_resolution_changes(open_session: Callable[..., Session]) -> None:
     session = open_session()
     genes = np.zeros((1, 9), np.float32)
-    session._renderer = SimpleNamespace(target=np.empty((400, 640, 3)))
+    session._shown = SimpleNamespace(
+        renderer=SimpleNamespace(target=np.empty((400, 640, 3))), settings=SETTINGS
+    )
     session.history = tuple(
         HistoryPoint(generation, size, 0.5, genes)
         for generation, size in ((0, 128), (10, 128), (20, 320), (30, 640), (40, 640))
@@ -247,7 +252,7 @@ def test_steps_begin_where_the_resolution_changes(open_session: Callable[..., Se
         2: (20, 320),
         3: (30, 640),
     }
-    session._renderer = SimpleNamespace(target=np.empty((64, 96, 3)))
+    session._shown.renderer.target = np.empty((64, 96, 3))
     assert session.steps == {}  # a small run has only one step
 
 
@@ -258,7 +263,7 @@ def test_only_one_run_at_a_time_with_its_own_images(open_session: Callable[..., 
     wait(session, lambda: session.phase is Phase.RUNNING)
     assert sum(thread.name == "progress" for thread in threading.enumerate()) == 1
     session.choose_target(SAMPLES / "blocks" / "circle.svg")
-    session.choose_blocks([SAMPLES / "blocks" / "circle.svg"])
+    session.remove_all_blocks()
     session.export(Path("unused.png"), 100)
     assert session.phase is Phase.RUNNING
 
@@ -328,8 +333,8 @@ def test_the_shown_target_evolves_even_if_its_file_changes(
     Image.new("RGB", (20, 40), "blue").save(target)
     session.start()
     wait(session, ready(session))
-    assert session._renderer.target.shape == (20, 30, 3)
-    assert session._renderer.background.tolist() == [1, 0, 0]
+    assert session._shown.renderer.target.shape == (20, 30, 3)
+    assert session._shown.renderer.background.tolist() == [1, 0, 0]
 
 
 def test_a_picture_that_cannot_be_drawn_stops_nothing(
@@ -395,7 +400,7 @@ def test_a_slow_drawing_blocks_nothing_and_can_be_stopped(
     assert session.message == "Stopped" and session.target.name == "landscape.svg"
     assert session.can_start
 
-    session.choose_blocks([slow])
+    session.add_blocks([slow])
     time.sleep(0.2)
     started = time.perf_counter()
     session.close()
@@ -413,9 +418,9 @@ def test_bad_files_are_explained_and_change_nothing(
     wait(session, ready(session))
     assert session.failed
     assert session.message == "Cannot read bad.png: it is not a PNG, JPG or SVG image"
-    session.choose_blocks([session.blocks[0], tmp_path / "gone.svg"])
+    session.add_blocks([tmp_path / "gone.svg"])
     wait(session, ready(session))
-    assert session.message == "File not found: gone.svg"
+    assert session.failed and "gone.svg: No such file" in session.message
     assert (session.target, session.blocks) == before and session.can_start
 
 
@@ -498,6 +503,40 @@ def test_line_keeps_the_end_of_a_plateau_before_a_jump() -> None:
     slow_rise = [(0, 90), (1, 90), (2, 89), (3, 89), (4, 88), (5, 88)]
     assert bends(slow_rise) == [(0, 90), (2, 89), (4, 88), (5, 88)]
     assert bends([]) == [] and bends([(0, 1)]) == [(0, 1)]
+
+
+def test_a_long_list_of_blocks_shows_and_changes_the_right_ones() -> None:
+    try:
+        window = ui.Window()
+    except tk.TclError as error:
+        pytest.skip(f"No display: {error}")
+    session, blocks = window.session, window.blocks.list
+    wait(session, ready(session))
+    session.blocks = tuple(
+        block._replace(path=Path(f"{number}.svg"))
+        for number, block in enumerate(40 * session.blocks)
+    )
+    window._refresh()
+    window.root.update()
+    window.root.withdraw()
+    assert len(blocks._rows) < 30
+    blocks.scroll_to(10**6)
+    last = max(blocks._rows, key=lambda row: row._number)
+    assert last._number == 199 and last._name["text"] == "199"
+    last._recoloring.invoke()
+    assert not session.blocks[199].recolorable and session.recoloring is None
+    assert window.blocks.recoloring.instate(["alternate"])
+    last._remove.invoke()
+    placed = {row._name["text"] for row in blocks._rows if row.winfo_manager()}
+    assert len(session.blocks) == 199 and "198" in placed and "199" not in placed
+    assert session.recoloring is True
+    window.blocks.recoloring.invoke()
+    assert session.recoloring is False
+    name = "a-very-long-name-from-the-internet"
+    short = ui.shorten(name, 100)
+    assert short.startswith("a-ve") and short.endswith("net") and "…" in short
+    assert ui.shorten("short", 100) == "short"
+    window.close()
 
 
 @pytest.fixture
@@ -583,6 +622,332 @@ def test_no_arguments_open_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ui, "Window", lambda: SimpleNamespace(run=lambda: opened.append(True)))
     assert main([]) == 0
     assert opened
+
+
+def buttons(session: Session) -> set[str]:
+    """Return what can be done now."""
+    return {
+        name
+        for name in (
+            "can_edit",
+            "can_start",
+            "can_pause",
+            "can_resume",
+            "can_resume_last",
+            "can_stop",
+            "can_export",
+        )
+        if getattr(session, name)
+    }
+
+
+def test_buttons_in_every_phase_of_a_run_that_is_paused_and_resumed_later(
+    open_session: Callable[..., Session],
+) -> None:
+    session = Session(ENDLESS)
+    assert session.phase is Phase.LOADING and buttons(session) == {"can_stop"}
+    session.close()
+
+    session = open_session(ENDLESS)
+    wait(session, ready(session))
+    assert buttons(session) == {"can_edit", "can_start"}
+    session.start()
+    assert session.phase is Phase.PREPARING and buttons(session) == {"can_stop"}
+    wait(session, lambda: session.phase is Phase.RUNNING)
+    assert buttons(session) == {"can_pause", "can_stop"}
+    session.pause()
+    assert buttons(session) == {"can_resume", "can_stop"} and session.message == "Paused"
+
+    time.sleep(1)  # the last update of what the islands were doing
+    session.poll()
+    generation = session.update.generation
+    time.sleep(0.7)
+    session.poll()
+    assert session.update.generation == generation
+    session.resume()
+    assert buttons(session) == {"can_pause", "can_stop"} and session.message == "Evolving"
+    wait(session, lambda: session.update.generation > generation)
+
+    session.pause()
+    session.stop()
+    assert session.phase is Phase.STOPPING and not buttons(session)
+    wait(session, ready(session))
+    stopped = {"can_edit", "can_start", "can_export", "can_resume_last"}
+    assert buttons(session) == stopped
+    assert session.saved.generation == session.update.generation
+    generation, picture = session.update.generation, session.best_picture
+    session.resume_last()
+    assert session.phase is Phase.LOADING and buttons(session) == {"can_stop"}
+    wait(session, lambda: session.phase is Phase.PREPARING)
+    # It is the same run, so its picture stays.
+    assert session.best_picture is picture and not session.is_previous
+    wait(session, lambda: session.phase is Phase.RUNNING)
+    assert session.update.generation >= generation
+    session.stop()
+    wait(session, ready(session))
+    assert buttons(session) == stopped
+
+
+def test_a_saved_run_comes_back_with_its_images_settings_and_switches(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session()
+    target, block = tmp_path / "target.png", tmp_path / "block.png"
+    Image.new("RGB", (300, 200), "teal").save(target)
+    Image.new("RGB", (8, 8), "red").save(block)
+    session.choose_target(target)
+    wait(session, ready(session))
+    session.add_blocks([block])
+    wait(session, ready(session))
+    session.allow_recoloring(False, 5)
+    session.set_entry("seed", "7")
+    session.start()
+    wait(session, ready(session))
+    genes = session.update.genes
+    assert session.finished and not session.can_resume_last  # there is nothing left of it
+    session.set_entry("seed", "8")
+    assert session.is_previous and session.can_resume_last
+    session.close()
+    target.unlink()
+    block.unlink()
+
+    session = open_session()
+    assert session.saved == ("target.png", 2000, 2000, pytest.approx(session.saved.elapsed))
+    session.set_entry("islands", "nonsense")
+    session.resume_last()
+    wait(session, ready(session))
+    assert session.target == target and session.target_picture.size == (90, 60)
+    assert [block.recolorable for block in session.blocks] == [True] * 5 + [False]
+    assert session.settings.seed == 7 and session.entries["seed"] == "7"
+    assert session.entries["islands"] == "3" and not session.problems
+    assert session.finished and np.array_equal(session.update.genes, genes)
+    assert not session.is_previous
+
+    # Its images can start a new run without their files.
+    session.allow_recoloring(True, 5)
+    session.start()
+    wait(session, ready(session))
+    assert session.finished and not session.failed
+
+
+def test_a_resumed_target_is_as_sharp_as_its_file(open_session: Callable[..., Session]) -> None:
+    session = open_session()
+    sharp = session._original
+    session.start()
+    wait(session, ready(session))
+    session.remove_block(0)
+    session.choose_target(SAMPLES / "blocks" / "circle.svg")
+    wait(session, ready(session))
+    session.resume_last()
+    wait(session, ready(session))
+    assert np.array_equal(session._original, sharp) and len(session.blocks) == 5
+
+
+def test_resuming_a_run_that_is_gone_or_stopped_while_opening(
+    open_session: Callable[..., Session], data_folder: Path
+) -> None:
+    session = open_session()
+    session.start()
+    wait(session, ready(session))
+    session.remove_block(0)
+    session.resume_last()
+    session.stop()
+    wait(session, ready(session))
+    assert session.message == "Stopped" and len(session.blocks) == 4
+
+    (data_folder / "last-run.npz").unlink()
+    session.resume_last()
+    wait(session, ready(session))
+    assert session.failed and session.message == "There is no earlier run to resume."
+    assert len(session.blocks) == 4 and session.can_start and session.can_export
+
+
+def test_only_a_long_run_needs_a_warning_before_it_is_replaced(
+    open_session: Callable[..., Session],
+) -> None:
+    session = open_session()
+    assert not session.loses_long_run
+    session.saved = checkpoint.Summary("target.png", 100, 2000, 60)
+    assert not session.loses_long_run
+    session.saved = checkpoint.Summary("target.png", 100, 2000, 3600)
+    assert session.loses_long_run
+
+
+def test_a_run_that_cannot_be_saved_goes_on_and_says_so(
+    open_session: Callable[..., Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: object) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(checkpoint, "save", fail)
+    monkeypatch.setattr(islands, "SAVE_SECONDS", 0.05)
+    session = open_session(ENDLESS)
+    session.start()
+    wait(session, lambda: session.failed)
+    assert session.phase is Phase.RUNNING and "No space left" in session.message
+    session.stop()
+    wait(session, ready(session))
+    assert session.message.startswith("Stopped after") and "No space left" in session.message
+    assert session.failed and session.can_export and not session.can_resume_last
+
+
+def test_invalid_settings_are_marked_and_block_the_start(
+    open_session: Callable[..., Session],
+) -> None:
+    session = open_session(Settings())
+    for name, text, problem in (
+        ("generations", "", "Enter a whole number, such as 160,000"),
+        ("generations", "many", "Enter a whole number, such as 160,000"),
+        ("generations", "1.5", "Enter a whole number, such as 160,000"),
+        ("generations", "1,60", "Enter a whole number, such as 160,000"),
+        ("generations", "0", "Must be from 1 to 1,000,000,000"),
+        ("islands", "-1", "Must be from 1 to 100"),
+        ("max_block_fraction", "120", "Must be above 0% and at most 100%"),
+        ("max_block_fraction", "nan", "Must be above 0% and at most 100%"),
+        ("min_block_px", "80", "Must be from 1 px to the largest block size (76.8 px)"),
+        ("mutated_genes", "2001", "Must be from 1 to the block count (2,000)"),
+        ("seed", "-5", "Must be 0 or more"),
+    ):
+        session.set_entry(name, text)
+        assert session.problems == {name: problem}
+        assert not session.can_start and session.is_warning
+        assert session.notice == "Correct the marked setting to start"
+        session.start()
+        assert session.phase is Phase.READY
+        session.restore_defaults()
+        assert not session.problems and session.can_start and not session.is_warning
+
+    # A value that makes others impossible is the only one to correct.
+    session.set_entry("resolution", "5")
+    session.set_entry("block_count", "0")
+    assert set(session.problems) == {"resolution", "block_count"}
+    assert session.notice == "Correct the 2 marked settings to start"
+
+
+def test_settings_are_read_as_people_write_them(open_session: Callable[..., Session]) -> None:
+    session = open_session(Settings())
+    assert session.entries["generations"] == "160,000"
+    assert session.entries["max_block_fraction"] == "12" and session.entries["min_block_px"] == "3"
+    assert session.changed_settings == 0
+    session.set_entry("generations", " 1,234,567 ")
+    session.set_entry("resolution", "800 px")
+    session.set_entry("max_block_fraction", "7,5%")
+    session.set_entry("min_block_px", "2.5")
+    session.set_entry("block_count", "3000")
+    session.tidy_entry("block_count")
+    session.start_with_target_colors(False)
+    assert session.entries["block_count"] == "3,000"
+    assert session.settings == Settings(
+        generations=1_234_567,
+        resolution=800,
+        max_block_fraction=0.075,
+        min_block_px=2.5,
+        block_count=3000,
+        colors_from_target=False,
+    )
+    assert session.changed_settings == 6
+    session.restore_defaults()
+    assert session.settings == Settings() and session.changed_settings == 0
+
+
+def test_the_memory_estimate_warns_and_refuses(
+    open_session: Callable[..., Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(memory, "total_memory", lambda: 32 * 2**30)
+    monkeypatch.setattr(memory, "available_memory", lambda: 20 * 2**30)
+    session = open_session(Settings())
+    assert session.notice.startswith("Needs about ") and not session.is_warning
+    session.set_entry("resolution", "2048")
+    session.set_entry("population", "90")
+    assert "more than half of this Mac" in session.notice and session.is_warning
+    assert session.can_start
+    session.set_entry("population", "200")
+    assert "too much for a Mac with 32.0 GB" in session.notice and not session.can_start
+
+
+def test_one_switch_for_all_blocks(open_session: Callable[..., Session]) -> None:
+    session = open_session()
+    assert session.recoloring is True
+    session.allow_recoloring(False, 2)
+    assert session.recoloring is None
+    assert [block.recolorable for block in session.blocks] == [True, True, False, True, True]
+    session.allow_recoloring(True)
+    assert session.recoloring is True
+    session.allow_recoloring(False)
+    assert session.recoloring is False
+    session.start()
+    wait(session, ready(session))
+    assert np.count_nonzero(session._shown.renderer.blocks.own_colors) == 5
+
+
+def test_blocks_are_added_and_removed(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session()
+    first, second, *others = session.blocks
+    session.remove_block(0)
+    assert session.blocks == (second, *others)
+    session.remove_all_blocks()
+    assert not session.can_start and session.is_warning
+    assert session.notice == "Add at least one block to start"
+
+    red, bad, gone = tmp_path / "red.png", tmp_path / "bad.png", tmp_path / "gone.svg"
+    Image.new("RGB", (40, 20), "red").save(red)
+    bad.write_text("not a picture")
+    session.add_blocks([first.path, bad, red, gone, red])
+    wait(session, ready(session))
+    assert [block.path for block in session.blocks] == [first.path, red]
+    assert session.failed and session.can_start
+    assert session.message == (
+        "Added 2 blocks. Cannot read bad.png: it is not a PNG, JPG or SVG image, "
+        "and 1 more could not be used"
+    )
+    session.add_blocks([red])
+    assert session.phase is Phase.READY and len(session.blocks) == 2
+
+    block = session.blocks[1]
+    assert block.recolorable
+    colors = []
+    for picture in (block.original, block.grey, block.unused):
+        with Image.open(picture.path) as image:
+            assert image.size == (72, 72)
+            colors.append(image.getpixel((20, 30)))
+    assert np.allclose(colors[0], (255, 0, 0), atol=6)
+    assert np.allclose(colors[1], (255, 255, 255), atol=6)  # its lightest area becomes white
+    assert max(colors[2]) < 200
+
+
+def test_a_picture_is_not_shown_as_that_of_other_settings_or_blocks(
+    open_session: Callable[..., Session],
+) -> None:
+    session = open_session()
+    session.start()
+    wait(session, ready(session))
+    assert not session.is_previous and session.finished
+    for change, undo in (
+        (
+            lambda: session.set_entry("generations", "9"),
+            lambda: session.set_entry("generations", "2000"),
+        ),
+        (
+            lambda: session.set_entry("islands", "x"),
+            lambda: session.set_entry("islands", "3"),
+        ),
+        (
+            lambda: session.allow_recoloring(False, 0),
+            lambda: session.allow_recoloring(True, 0),
+        ),
+    ):
+        change()
+        assert session.is_previous and session.finished
+        assert session.run_settings.generations == 2000 and session.run_settings.islands == 3
+        undo()
+        assert not session.is_previous
+
+    session.start()
+    assert session.is_previous  # until the first picture of the new run
+    wait(session, lambda: not session.is_previous)
+    assert session.update is not None
 
 
 def test_formatting() -> None:

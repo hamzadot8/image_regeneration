@@ -180,6 +180,11 @@ class Run:
             best = _fittest(self._bests)
         return best and best.genes
 
+    def wait(self) -> None:
+        """Wait until every thread has ended, which includes saving the run."""
+        for thread in self._threads:
+            thread.join()
+
     def _end(self, error: Exception | None = None) -> None:
         """Tell every thread to finish. Only the first error is kept."""
         with self._changed:

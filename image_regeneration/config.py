@@ -1,10 +1,20 @@
 """Validated settings for a run."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 
 class InputError(ValueError):
     """A file or setting the user can correct. The message is shown as is."""
+
+
+# Where the name of a setting does not say enough.
+LABELS = {
+    "min_block_px": "Smallest block size",
+    "max_block_fraction": "Largest block size",
+    "mutated_genes": "Mutated genes per child",
+}
 
 
 @dataclass(frozen=True)
@@ -25,35 +35,34 @@ class Settings:
 
     def __post_init__(self) -> None:
         """Raise InputError for a value that cannot give a picture."""
-        if not 1 <= self.block_count <= 100_000:
-            raise InputError(f"Block count must be from 1 to 100000, got {self.block_count}.")
-        if not 16 <= self.resolution <= 4096:
-            raise InputError(f"Resolution must be from 16 to 4096 px, got {self.resolution}.")
-        if not 0 < self.max_block_fraction <= 1:
-            raise InputError(
-                "Largest block size must be above 0 and at most 1 (the longest side), "
-                f"got {self.max_block_fraction}."
-            )
-        largest_px = self.max_block_fraction * self.resolution
-        if not 1 <= self.min_block_px <= largest_px:
-            raise InputError(
-                f"Smallest block size must be from 1 px to the largest block size "
-                f"({largest_px:g} px), got {self.min_block_px:g} px."
-            )
-        if not 1 <= self.islands <= 100:
-            raise InputError(f"Islands must be from 1 to 100, got {self.islands}.")
-        if not 1 <= self.population <= 1000:
-            raise InputError(f"Population must be from 1 to 1000, got {self.population}.")
-        if self.generations < 1:
-            raise InputError(f"Generations must be 1 or more, got {self.generations}.")
-        if self.migration_interval < 1:
-            raise InputError(
-                f"Migration interval must be 1 generation or more, got {self.migration_interval}."
-            )
-        if not 1 <= self.mutated_genes <= self.block_count:
-            raise InputError(
-                f"Mutated genes per child must be from 1 to the block count "
-                f"({self.block_count}), got {self.mutated_genes}."
-            )
-        if self.seed < 0:
-            raise InputError(f"Seed must be 0 or more, got {self.seed}.")
+        for name, limit in unmet_limits(vars(self)).items():
+            label = LABELS.get(name, name.replace("_", " ").capitalize())
+            raise InputError(f"{label} must be {limit}, got {getattr(self, name)}.")
+
+
+def unmet_limits(values: Mapping[str, Any]) -> dict[str, str]:
+    """Return what each value that cannot give a picture must be instead, by name.
+
+    `values` has every setting.
+    """
+    blocks, largest = values["block_count"], values["max_block_fraction"]
+    largest_px = largest * values["resolution"]
+    limits = {
+        "block_count": (1 <= blocks <= 100_000, "from 1 to 100,000"),
+        "resolution": (16 <= values["resolution"] <= 4096, "from 16 to 4096 px"),
+        "max_block_fraction": (0 < largest <= 1, "above 0 and at most 1 (the longest side)"),
+        "min_block_px": (
+            1 <= values["min_block_px"] <= largest_px,
+            f"from 1 px to the largest block size ({largest_px:g} px)",
+        ),
+        "islands": (1 <= values["islands"] <= 100, "from 1 to 100"),
+        "population": (1 <= values["population"] <= 1000, "from 1 to 1000"),
+        "generations": (1 <= values["generations"] <= 10**9, "from 1 to 1,000,000,000"),
+        "migration_interval": (values["migration_interval"] >= 1, "1 generation or more"),
+        "mutated_genes": (
+            1 <= values["mutated_genes"] <= blocks,
+            f"from 1 to the block count ({blocks:,})",
+        ),
+        "seed": (values["seed"] >= 0, "0 or more"),
+    }
+    return {name: limit for name, (is_met, limit) in limits.items() if not is_met}
