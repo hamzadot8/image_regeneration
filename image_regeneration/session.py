@@ -573,22 +573,15 @@ def ticks(end: int, most: int = 6) -> list[int]:
 def place_labels(
     lines: list[float], widths: list[float], right: float, gap: float = 4
 ) -> list[float | None]:
-    """Return the left edge of the label beside each vertical line, from left to right.
+    """Return the left edge of the label after each vertical line, from left to right.
 
-    A label goes right of its line, or else left of it, where it is clear of other labels and
-    lines. The newest lines come first. None means that there is no room.
+    None means that there is no room before the next line or the right edge.
     """
-    places: list[float | None] = [None] * len(lines)
-    taken = [(line, line) for line in lines]
-    for index, (line, width) in reversed(list(enumerate(zip(lines, widths, strict=True)))):
-        for left in (line + gap, line - gap - width):
-            if 0 <= left <= right - width and all(
-                end + gap <= left or left + width + gap <= start for start, end in taken
-            ):
-                places[index] = left
-                taken.append((left, left + width))
-                break
-    return places
+    ends = [*lines, right + gap][1:]
+    return [
+        line + gap if line + 2 * gap + width <= end else None
+        for line, width, end in zip(lines, widths, ends, strict=True)
+    ]
 
 
 def bends(points: list[tuple[float, int]]) -> list[tuple[float, int]]:

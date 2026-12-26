@@ -485,13 +485,11 @@ def test_window_closes_during_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     window.run()
 
 
-def test_labels_of_steps_stay_clear_of_each_other() -> None:
-    # A wide chart has room right of the lines, except for the last one at the edge.
-    assert place_labels([10, 460, 670], [90, 90, 90], 700) == [14, 464, 576]
-    # In a narrow one, the second label would run into the third, so it moves to the left.
-    assert place_labels([10, 185, 270], [42, 42, 42], 283) == [14, 139, 224]
-    # Without any room, the older labels go.
+def test_labels_follow_the_line_of_their_step() -> None:
+    assert place_labels([10, 460, 670], [90, 90, 90], 800) == [14, 464, 674]
+    # A label that would reach the next line or the edge is left out.
     assert place_labels([10, 30, 50], [42, 42, 42], 100) == [None, None, 54]
+    assert place_labels([10, 185, 270], [42, 42, 42], 283) == [14, 189, None]
 
 
 def test_line_keeps_the_end_of_a_plateau_before_a_jump() -> None:
@@ -525,8 +523,12 @@ def test_chart_of_unusual_runs(root: tk.Tk) -> None:
 
 @pytest.mark.parametrize("width", [290, 325, 727, 1100])
 @pytest.mark.parametrize("newest", [900, 28_500, 160_000, 599_999, 12_345_678])
-def test_chart_labels_never_overlap(root: tk.Tk, width: int, newest: int) -> None:
+def test_chart_labels_never_overlap(
+    root: tk.Tk, monkeypatch: pytest.MonkeyPatch, width: int, newest: int
+) -> None:
     chart = ui.Chart(root)
+    # A hidden chart has no size. In the window it also spans the column of the button above.
+    monkeypatch.setattr(chart, "winfo_width", lambda: width + 140)
     genes = np.zeros((1, 9), np.float32)
     points = [
         HistoryPoint(int(share * newest), size, 0.5, genes)
@@ -536,6 +538,10 @@ def test_chart_labels_never_overlap(root: tk.Tk, width: int, newest: int) -> Non
     texts = [item for item in chart.find_all() if chart.type(item) == "text"]
     steps = [text for item in texts if (text := chart.itemcget(item, "text")).startswith("Step")]
     assert len(steps) == 3 and all(text.endswith(" px") for text in steps) == (width > 400)
+    lines = [chart.coords(item) for item in chart.find_all() if chart.type(item) == "line"]
+    starts = [ui.PLOT_INSET, *(line[0] for line in lines if line[0] == line[2])]
+    labels = [chart.bbox(i)[0] for i in texts if chart.itemcget(i, "text").startswith("Step")]
+    assert all(start <= label <= start + 6 for start, label in zip(starts, labels, strict=True))
     for index, item in enumerate(texts):
         left, top, right, bottom = chart.bbox(item)
         for other in texts[index + 1 :]:

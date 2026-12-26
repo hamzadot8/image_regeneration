@@ -29,6 +29,7 @@ TITLE_GAP = 8  # between a picture and its title
 EXPORT_SIZES = (1024, 2048, 4096)
 PREVIEW_HEIGHT = 75
 LINE_HEIGHT = 18  # of text on a canvas
+STEP_HEIGHT = 26  # of the row with the steps, clear of the percentages below it
 RING = 2  # around the best preview
 PLOT_HEIGHT = 90
 PLOT_INSET = 10  # half a slider knob, so that the chart lines up with the slider
@@ -184,7 +185,7 @@ class Window:
         self.previews.bind("<Configure>", lambda _: self._measure_previews())
 
         self.axes = ttk.Frame(details)
-        self.axes.grid(row=2, sticky="nsw", pady=(GAP + LINE_HEIGHT // 2, 0))
+        self.axes.grid(row=2, sticky="nsw", pady=(GAP + STEP_HEIGHT - LINE_HEIGHT // 2, 0))
         self.axes.rowconfigure(0, weight=1)
         ttk.Label(self.axes, text="Similarity", style="Heading.TLabel").grid(sticky="nw")
         ttk.Label(self.axes, text="Generation").grid(row=1, sticky="w")
@@ -500,7 +501,7 @@ class Chart(tk.Canvas):
         """Show empty axes."""
         super().__init__(
             parent,
-            height=PLOT_HEIGHT + 2 * LINE_HEIGHT + 4,
+            height=STEP_HEIGHT + PLOT_HEIGHT + LINE_HEIGHT + 4,
             highlightthickness=0,
             background="systemWindowBackgroundColor",
         )
@@ -517,7 +518,7 @@ class Chart(tk.Canvas):
         left, right = PLOT_INSET, width - PLOT_INSET
         if right <= left:
             return
-        top, bottom = LINE_HEIGHT, LINE_HEIGHT + PLOT_HEIGHT
+        top, bottom = STEP_HEIGHT, STEP_HEIGHT + PLOT_HEIGHT
         newest = history[-1].generation if history else 0
         # From the quarter where the run started up to a perfect match.
         lowest = min(3, int(4 * min((point.similarity for point in history), default=0)))
@@ -544,10 +545,12 @@ class Chart(tk.Canvas):
                 )
         lines = [x(point.generation) for point in steps.values()]
         labels = [f"Step {step}, {point.size} px" for step, point in steps.items()]
-        places = place_labels(lines, [text_width(label) for label in labels], right)
+        # The last step is short, so its label may go on above the percentages.
+        edge = max(right, self.winfo_width())
+        places = place_labels(lines, [text_width(label) for label in labels], edge)
         if None in places:
             labels = [f"Step {step}" for step in steps]
-            places = place_labels(lines, [text_width(label) for label in labels], right)
+            places = place_labels(lines, [text_width(label) for label in labels], edge)
         for step, line, label, place in zip(steps, lines, labels, places, strict=True):
             if step > 1:
                 self.create_line(line, 0, line, bottom, fill="systemSecondaryLabelColor")
