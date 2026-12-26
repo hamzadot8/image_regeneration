@@ -10,19 +10,19 @@ A result with the sample landscape and blocks:
 
 ## Setup
 
-You need a Mac with Apple silicon (M1 or later) and [uv](https://docs.astral.sh/uv/getting-started/installation/), a free tool that installs the right Python and libraries for you. Open the Terminal app and run these commands one at a time:
+You need a Mac with Apple silicon (M1 or later) and [uv](https://docs.astral.sh/uv/getting-started/installation/), a free tool that installs the right Python and libraries for you. Open the Terminal app and install uv, unless you already have it. Then open a new Terminal window.
 
 ```sh
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
+Download the project. If macOS offers to install developer tools for `git`, accept and run the command again.
+
 ```sh
 git clone https://github.com/hamzadot8/image_regeneration.git
 ```
 
-Skip the first one if you have uv. After installing it, open a new Terminal window. If macOS offers to install developer tools for `git`, accept and run the command again.
-
-Then go to the folder and open the app:
+Go to the folder and open the app. Keep Terminal open while you use it.
 
 ```sh
 cd image_regeneration
@@ -43,11 +43,11 @@ A sample target and five blocks are already loaded, so you can press **Start** r
 
 Above Start you see how much memory the run needs. The app warns you when that is a lot for your Mac, and refuses a run that cannot fit.
 
-**History.** Drag the slider to see how the picture looked earlier. The run goes on meanwhile, and Back to live returns to it. Below the slider are the best picture of each island ([what is an island?](#how-it-works)) and a chart of the similarity. A low window hides these two.
+**History.** Drag the slider to see how the picture looked earlier. The run goes on meanwhile. Back to live returns to it, and is called Back to latest once the run has ended. Below the slider are the best picture of each island ([what is an island?](#how-it-works)) and a chart of the similarity. A low window hides these two.
 
 **Export.** When the run has finished or stopped, export the picture that is shown. If the slider is at an earlier moment, you get that one.
 
-- **Export PNG** saves an ordinary picture with the longest side you choose. It is drawn again from the blocks, so it is sharp at any size.
+- **Export PNG** saves an ordinary picture with the longest side you choose. It is drawn again from the blocks, so it stays sharp when it is larger than the picture that evolved. Small PNG blocks can look soft in a large export.
 - **Export SVG** saves a drawing that you can enlarge without limit. It needs blocks that are all SVGs. Otherwise the button is off, and the text beside it names a block that is not. Large SVGs open fastest in Chrome.
 
 **Resume last run.** The app saves a run while it goes on, so you can close the window and continue later. The button brings back the run with its own images and settings, even if you have moved the files. For a finished run it says Open last run, which is useful to export it again. Only the latest run is kept. The app asks before replacing one that evolved for 5 minutes or more, and before the last run replaces images or settings you have changed.
@@ -59,7 +59,7 @@ All of these are on the Settings tab, except the last two. The options in the la
 | Setting | Default | What it does and when to change it | Option |
 |---|---|---|---|
 | Generations | 160,000 | Rounds of evolving. Raise it for a better picture, lower it for a quick look. | `--generations` |
-| Block count | 2,000 | How many blocks make up the picture. Raise it for finer details, which takes longer. Lower it so that single blocks stand out. | `--block-count` |
+| Block count | 2,000 | How many blocks make up the picture. Raise it together with the generations for finer details, which takes longer. Lower it so that single blocks stand out. | `--block-count` |
 | Working resolution | 640 px | Longest side of the picture while it evolves. Raise it if small details are missing, which takes longer. A target with fewer pixels evolves at its own size. The export can be larger. | `--resolution` |
 | Smallest block | 3 px | In pixels of the picture while it evolves. Raise it to avoid tiny blocks. | `--min-block-px` |
 | Largest block | 12% | Compared with the longest side of the picture. Raise it for bolder shapes, lower it for an even texture. | `--max-block-fraction 0.12` |
@@ -143,7 +143,7 @@ Close other apps first, because they slow it down. The benchmark warns you when 
 
 **Genes.** A picture is a list of blocks. Each block has genes for its shape, place, size, rotation, color, transparency and whether it lies above or below the others.
 
-**Selection.** Each round makes a new version of every picture with a small random change. A new version replaces the old one only if it is more similar to the target. Now and then a good picture also replaces a weaker one, or two pictures are mixed.
+**Selection.** Each round makes a new version of every picture with a small random change. A new version replaces the old one only if it is more similar to the target. In each round, a good picture can also replace a weaker one, and now and then two pictures are mixed.
 
 **Islands.** Several groups of pictures evolve at the same time on different CPU cores. At least one core stays free for your other apps. Because they are apart, they try different ideas. From time to time each one passes its best picture to the next.
 
