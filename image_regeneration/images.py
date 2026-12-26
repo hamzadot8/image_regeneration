@@ -111,6 +111,8 @@ def _read_svg(path: Path, size: int) -> str:
             # Without its keyframes, a CSS animation does nothing.
             element.text = re.sub(r"@(-\w+-)?keyframes", "@unused", element.text, flags=re.I)
 
+    # resvg does not draw these, but browsers do.
+    root.set("style", f"{root.get('style', '')};background:none!important;border:0!important")
     transform = root.attrib.pop("transform", "")
     width, height = _svg_length(root.get("width", "")), _svg_length(root.get("height", ""))
     try:

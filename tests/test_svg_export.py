@@ -149,7 +149,7 @@ def test_nothing_in_a_block_can_run_or_load(tmp_path: Path) -> None:
         '<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">C</p></foreignObject>'
         "<style>@-webkit-keyframes f{to{opacity:0}} @keyframes f{to{opacity:0}}</style>"
         '<use xlink:href="http://example.com/d.svg#e"/><rect width="60" height="40"/>',
-        'viewBox="0 0 60 40" onload="alert(2)"',
+        'viewBox="0 0 60 40" onload="alert(2)" style="background:red"',
     )
     paths = [hostile, SQUARE]
     renderer = CpuRenderer(np.zeros((40, 60, 3), np.float32), load_blocks(paths))
@@ -169,6 +169,7 @@ def test_nothing_in_a_block_can_run_or_load(tmp_path: Path) -> None:
     stored = base64.b64decode(images[0].removeprefix(prefix)).decode()
     for word in ("script", "foreignObject", "animate ", "keyframes", "onload", "onclick"):
         assert word not in stored
+    assert "background:none!important" in ElementTree.fromstring(stored).get("style", "")
     assert "".join(ElementTree.fromstring(stored).itertext()).startswith("AB")
 
 
