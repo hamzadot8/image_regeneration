@@ -208,6 +208,8 @@ def _load_rgba(
 ) -> Image.Image:
     """Load a PNG, JPG or SVG. SVGs are drawn with `svg_size` as their longest side."""
     try:
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("loading was stopped")
         if path.suffix.lower() == ".svg":
             opened = _draw_svg(_read_svg(path, svg_size, cancel), cancel)
         else:

@@ -2,6 +2,7 @@
 
 import logging
 import struct
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -287,3 +288,10 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
         assert main(argv) == 1
         assert [record.levelno for record in caplog.records] == [logging.ERROR]
         assert message in caplog.text
+
+
+def test_cancelled_loading_reads_no_more_files(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(InputError, match="stopped"):
+        load_blocks([save_png(tmp_path / "block.png", (9, 9, 9, 255))], cancel)
