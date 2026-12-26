@@ -18,8 +18,8 @@ from image_regeneration import islands, ui
 from image_regeneration.__main__ import main
 from image_regeneration.config import Settings
 from image_regeneration.engine import Island
-from image_regeneration.islands import Update
-from image_regeneration.session import SAMPLES, Phase, Session, clock, fit, readouts
+from image_regeneration.islands import HistoryPoint, Update
+from image_regeneration.session import SAMPLES, Phase, Session, clock, fit, readouts, ticks
 
 SETTINGS = Settings(block_count=80, resolution=96, islands=3, generations=2000)
 ENDLESS = Settings(block_count=80, resolution=96, islands=3, generations=10**9)
@@ -112,7 +112,7 @@ def test_pictures_skip_to_the_newest_update(open_session: Callable[..., Session]
         return np.zeros((1, height, width, 3), np.float32)
 
     session._next_renderer = SimpleNamespace(render=render, target=np.empty((400, 640, 3)))
-    session._run = SimpleNamespace(updates=queue.Queue(), stop=lambda: None)
+    session._run = SimpleNamespace(updates=queue.Queue(), history=(), stop=lambda: None)
     session.phase = Phase.PREPARING
     session._run.updates.put(update(0))
     session.poll()
@@ -134,6 +134,105 @@ def test_pictures_skip_to_the_newest_update(open_session: Callable[..., Session]
     session._run.updates.put(update(6, elapsed=5.01, finished=True))
     wait(session, ready(session))
     assert drawn == [0, 5, 6] and session.message == "Stopped after 0:05"
+
+
+def test_looking_back_shows_the_nearest_moment_while_the_run_goes_on(
+    open_session: Callable[..., Session],
+) -> None:
+    session = open_session(ENDLESS)
+    session.look_at(5)
+    assert session.moment is None  # there is no history yet
+    session.start()
+    wait(session, lambda: len(session.history) > 3 and session.best_picture)
+    first, second, third = session.history[:3]
+    middle = (first.generation + second.generation) / 2
+    session.look_at(middle - 1)
+    assert session.moment is first
+    session.look_at(middle + 1)
+    assert session.moment is second and session.shown is second
+    session.look_at_neighbor(1)
+    assert session.moment is third
+    session.look_at_neighbor(-1)
+    session.look_at_neighbor(-1)
+    session.look_at_neighbor(-1)  # there is nothing before the first
+    assert session.moment is first
+
+    wait(session, lambda: session.best_picture.path.suffix == ".ppm")  # quick at first
+    with Image.open(session.best_picture.path) as picture:
+        assert picture.size == session.best_picture.size
+    wait(session, lambda: session.best_picture.path.suffix == ".jpg")
+    assert session._drawn_genes is first.genes
+    generation = session.update.generation
+    wait(session, lambda: session.update.generation > generation)
+    assert session.phase is Phase.RUNNING and session.moment is first
+
+    session.look_at(session.update.generation)
+    assert session.moment is None
+    session.look_at(0)
+    session.look_at_newest()
+    assert session.shown is session.update
+    wait(session, lambda: session._drawn_genes is session.update.genes)
+
+
+def test_export_saves_the_moment_that_is_shown(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session(ENDLESS)
+    session.start()
+    wait(session, lambda: len(session.history) > 2)
+    session.stop()
+    wait(session, ready(session))
+    moment = session.history[0]
+    session.look_at(moment.generation)
+    session.export(tmp_path / "picture.png", 90)
+    wait(session, ready(session))
+    assert session.message == f"Saved generation {moment.generation:,} as picture.png"
+    with Image.open(tmp_path / "picture.png") as picture:
+        expected = session._renderer.render(moment.genes[np.newaxis], 90, 60)[0]
+        assert np.array_equal(np.asarray(picture), (expected * 255).round())
+
+    session.start()
+    wait(session, lambda: session.phase is Phase.RUNNING)
+    assert session.moment is None  # a new run is shown live
+
+
+def test_previews_show_as_many_islands_as_fit_and_the_best(
+    open_session: Callable[..., Session],
+) -> None:
+    session = open_session()
+    session.preview_room = (100, 20)
+    assert session.preview_size == (30, 20) and session.preview_count == 2
+    session.start()
+    wait(session, ready(session))
+    best = [genes is session.update.genes for genes in session.update.island_genes].index(True)
+    wait(session, lambda: session.previews and session._previewed is session.update)
+    wait(session, ready(session))
+    assert session.previews.best == best
+    assert session.previews.islands == ([0, 1] if best < 2 else [0, best])
+    with Image.open(session.previews.picture.path) as picture:
+        assert picture.size == (140, 40)  # 30 + 10 + 30 points on Retina
+        for left, island in zip((0, 80), session.previews.islands):
+            expected = session._renderer.render(
+                session.update.island_genes[island][np.newaxis], 60, 40
+            )[0]
+            shown = np.asarray(picture)[:, left : left + 60] / 255
+            assert np.abs(shown - expected).mean() < 0.02
+
+    session.preview_room = (0, 20)
+    assert session.preview_count == 0
+
+
+def test_steps_begin_where_the_resolution_changes(open_session: Callable[..., Session]) -> None:
+    session = open_session()
+    genes = np.zeros((1, 9), np.float32)
+    session._renderer = SimpleNamespace(target=np.empty((400, 640, 3)))
+    session.history = tuple(
+        HistoryPoint(generation, size, 0.5, genes)
+        for generation, size in ((0, 128), (10, 128), (20, 320), (30, 640), (40, 640))
+    )
+    assert session.steps == {1: 0, 2: 20, 3: 30}
+    session._renderer = SimpleNamespace(target=np.empty((64, 96, 3)))
+    assert session.steps == {}  # a small run has only one step
 
 
 def test_only_one_run_at_a_time_with_its_own_images(open_session: Callable[..., Session]) -> None:
@@ -370,6 +469,21 @@ def test_window_closes_during_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     window.run()
 
 
+def test_chart_of_unusual_runs() -> None:
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"No display: {error}")
+    root.withdraw()
+    chart = ui.Chart(root)
+    genes = np.zeros((1, 9), np.float32)
+    for similarities in ((), (0.0,), (1.0, 1.0)):  # a plain target is matched at once
+        history = tuple(HistoryPoint(16 + n, 128, s, genes) for n, s in enumerate(similarities))
+        chart.show(history, {1: 16} if history else {}, None, 400)
+        assert all(0 <= x <= 410 for item in chart.find_all() for x in chart.coords(item)[::2])
+    root.destroy()
+
+
 def test_an_old_tk_is_explained(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -392,6 +506,9 @@ def test_formatting() -> None:
     assert fit(200, 300, 100, 60) == (40, 60)
     assert fit(5000, 1, 100, 100) == (100, 1)
     assert fit(300, 200, 100, -5) == (0, 0)
+    assert ticks(3) == [0, 1, 2, 3]
+    assert ticks(160_000) == [0, 50_000, 100_000, 150_000]
+    assert ticks(9999) == [0, 2000, 4000, 6000, 8000]
     assert set(readouts(None, 100).values()) == {"–"}
     assert list(readouts(update(12345, similarity=0.98765), 160_000).values()) == [
         "98.8%",
