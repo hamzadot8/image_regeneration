@@ -32,7 +32,7 @@ from image_regeneration.renderers import CpuRenderer, covered_area, draw, square
 
 # Longest side in pixels of each smaller stage, and the share of the generations after which
 # it ends. The rest runs at full size. Small generations are quicker, so the stages take
-# about 40%, 40% and 20% of the time at 640 px.
+# about 45%, 40% and 15% of the time at 640 px.
 SMALLER_STAGES = ((128, 0.64), (320, 0.95))
 FIRST_STEP = 0.1  # size of a mutation at the start and end of a run
 LAST_STEP = 0.01
@@ -214,7 +214,7 @@ def _evolve(
         _spread_winner(population, errors, canvases, blocks, areas, rng)
         for index in range(len(population)):
             parent = population[index]
-            child[:] = parent
+            _copy_genes(child, parent)
             area_count = 0
             if len(population) > 1 and rng.random() < crossover_rate:
                 partner = _tournament(errors, rng)
@@ -241,7 +241,7 @@ def _evolve(
                 change += squared_error(scratch, target, area)
                 change -= squared_error(canvases[index], target, area)
             if change < 0:
-                population[index] = child
+                _copy_genes(parent, child)
                 errors[index] += change
                 _copy_areas(canvases[index], scratch, areas[:area_count])
 
@@ -282,7 +282,7 @@ def _spread_winner(
         # The two are often close relatives, so copying only their differences is faster.
         count = _changed_areas(population[loser], population[winner], blocks, canvases[0], areas)
         _copy_areas(canvases[loser], canvases[winner], areas[:count])
-        population[loser] = population[winner]
+        _copy_genes(population[loser], population[winner])
         errors[loser] = errors[winner]
 
 
@@ -422,6 +422,14 @@ def _add_area(areas: np.ndarray, count: int, area: tuple[int, int, int, int]) ->
             index += 1
     areas[count] = (left, top, right, bottom)
     return count + 1
+
+
+@njit(nogil=True, cache=True)
+def _copy_genes(destination: np.ndarray, source: np.ndarray) -> None:
+    """Copy an individual. A flat loop is about five times faster than an array assignment."""
+    destination, source = destination.ravel(), source.ravel()
+    for index in range(len(source)):
+        destination[index] = source[index]
 
 
 @njit(nogil=True, cache=True)

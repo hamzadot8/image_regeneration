@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import zlib
-from collections.abc import Container
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -23,6 +23,7 @@ from image_regeneration.config import InputError
 
 TEXTURE_SIZE = 512
 SMALLEST_TEXTURE = 4
+CORNERS = 8  # of the outline around a block
 LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
 SVG_NAMESPACE = "http://www.w3.org/2000/svg"
@@ -67,6 +68,7 @@ class Blocks(NamedTuple):
 
     textures: tuple[np.ndarray, ...]
     own_colors: np.ndarray  # index of each block's second texture, 0 if it may be recolored
+    outlines: np.ndarray  # from `_outline_blocks`
 
 
 @dataclass(frozen=True)
@@ -325,6 +327,34 @@ def _load_block(
     return np.split(texture, len(channels) // 2, axis=-1)
 
 
+def _outline_blocks(textures: Sequence[np.ndarray], count: int) -> np.ndarray:
+    """Return an octagon around the visible part of the first `count` textures, at every size.
+
+    Drawing only inside it skips most of a block's transparent pixels. The shape is (sizes,
+    count, CORNERS, 2). A corner is (x, y) from the block's center, in fractions of its side,
+    and the corners go around clockwise.
+    """
+    angles = np.arange(CORNERS) * 2 * np.pi / CORNERS
+    facing = np.stack([np.cos(angles), np.sin(angles)])
+    outlines = np.empty((len(textures), count, CORNERS, 2), np.float32)
+    for level, blocks in enumerate(textures):
+        middle = (blocks.shape[1] - 1) / 2
+        for block in range(count):
+            visible = blocks[block, ..., 1] > 0
+            rows = np.flatnonzero(visible.any(1))
+            # The octagon can only touch the first and last visible texel of a row.
+            first = visible[rows].argmax(1)
+            last = visible.shape[1] - 1 - visible[rows, ::-1].argmax(1)
+            texels = np.stack([np.append(first, last), np.append(rows, rows)], 1) - middle
+            # A texel shows up to one texel away on both axes. The 1% is for rounding errors.
+            reach = (texels @ facing).max(0) + 1.01 * np.abs(facing).sum(0)
+            # Each side ends where it meets the next one, which is turned by 45 degrees.
+            along = np.roll(reach, -1) * math.sqrt(2) - reach
+            corners = reach * facing + along * np.stack([-facing[1], facing[0]])
+            outlines[level, block] = corners.T / (blocks.shape[1] - 2)
+    return outlines
+
+
 def load_blocks(
     paths: list[Path],
     cancel: threading.Event | None = None,
@@ -348,7 +378,7 @@ def load_blocks(
     while True:
         levels.append(np.pad(textures, ((0, 0), (1, 1), (1, 1), (0, 0))))
         if size == SMALLEST_TEXTURE:
-            return Blocks(tuple(levels), np.array(own_colors))
+            return Blocks(tuple(levels), np.array(own_colors), _outline_blocks(levels, len(paths)))
         size //= 2
         textures = textures.reshape(len(textures), size, 2, size, 2, 2).mean((2, 4))
 
