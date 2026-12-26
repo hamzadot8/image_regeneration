@@ -14,7 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-from image_regeneration import checkpoint
+from image_regeneration import checkpoint, memory
 from image_regeneration.config import InputError, Settings
 from image_regeneration.export import check_output, save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
@@ -155,6 +155,19 @@ def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
         run.stop()
 
 
+def _check_memory(settings: Settings, target: np.ndarray, block_images: int) -> None:
+    """Log the estimated memory of a run, with a warning if it is heavy.
+
+    Raise InputError if it cannot fit.
+    """
+    height, width = target.shape[:2]
+    logger.info(
+        "Estimated memory: %s", memory.estimate(settings, width, height, block_images)
+    )
+    if warning := memory.check(settings, width, height, block_images):
+        logger.warning("Warning: %s", warning)
+
+
 def _load_inputs(
     args: argparse.Namespace,
 ) -> tuple[Settings, CpuRenderer, Path, list[tuple[Path, bytes]]]:
@@ -172,12 +185,11 @@ def _load_inputs(
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
-    renderer = CpuRenderer(
-        load_target(args.target, settings.resolution), load_blocks(args.blocks)
-    )
+    target = load_target(args.target, settings.resolution)
+    _check_memory(settings, target, len(args.blocks))  # first, as many blocks alone can be heavy
     return (
         settings,
-        renderer,
+        CpuRenderer(target, load_blocks(args.blocks)),
         args.target.absolute(),
         [(path.absolute(), path.read_bytes()) for path in args.blocks],
     )
@@ -205,6 +217,7 @@ def _run(args: argparse.Namespace) -> int:
         svg_blocks = load_svg_blocks(args.blocks)
 
     if state:
+        _check_memory(settings, renderer.target, len(renderer.blocks[0]))
         logger.info(
             "Resuming at generation %d of %d", state.history[-1].generation, settings.generations
         )
