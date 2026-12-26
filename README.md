@@ -6,17 +6,12 @@ Status: early. One command evolves several populations in parallel and saves the
 
 ## Setup
 
-Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/).
-
-```sh
-uv venv -p 3.13
-uv pip install -r requirements.txt
-```
+Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is nothing else to install: the first `uv run` sets up Python and the libraries. Run every command from this folder.
 
 ## Run
 
 ```sh
-.venv/bin/python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
+uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
 ```
 
 The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs, always measured at up to 640 px. A default run takes about a minute and leaves at least one CPU core free. Press Ctrl+C to stop early and save the best picture so far. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
@@ -28,7 +23,7 @@ Add `--help` to see every setting.
 ### Resume the last run
 
 ```sh
-.venv/bin/python -m image_regeneration --resume -o picture.png
+uv run python -m image_regeneration --resume -o picture.png
 ```
 
 This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
@@ -38,6 +33,5 @@ The run is saved every 10 seconds and when it stops, to `~/Library/Application S
 ## Test
 
 ```sh
-uv pip install -r requirements-dev.txt
-.venv/bin/python -m pytest
+uv run python -m pytest
 ```
