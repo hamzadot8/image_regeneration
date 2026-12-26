@@ -55,7 +55,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `config` | Validated settings dataclass |
 | `images` | Load and rasterize images, prepare grayscale blocks |
 | `genes` | Gene layout and random individuals |
-| `renderers` | CPU and GPU rendering and scoring behind one interface |
+| `renderers` | Rendering and scoring |
 | `engine` | Selection, crossover, mutation for one island |
 | `islands` | Run all islands, migrate, pause, stop, keep the history |
 | `checkpoint` | Save the latest run to one file and load it again |
@@ -65,7 +65,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 
 Everything except `ui` runs without a window. The command line entry point does not use `session`.
 
-Libraries: Python 3.13, NumPy, Numba, Pillow and resvg-py. PyTorch is optional and only needed for the GPU.
+Libraries: Python 3.13, NumPy, Numba, Pillow and resvg-py.
 
 ## Vertical slices
 
@@ -78,13 +78,13 @@ Each slice can be run and checked by itself.
 | 3 | Low to high resolution | Evolve small first, then refine, with everyone re-scored at each step | 2 |
 | 4 | Many islands | Run islands in parallel with migration, stop quickly and leave nothing behind | 2 |
 | 5 | Checkpoint and resume | Stop a run and continue it later | 3, 4 |
-| 6 | Apple GPU | Choose the device, with smaller batches and then CPU if memory runs out | 3, 4 |
-| 7 | Benchmark | Get CPU and GPU generations per second, with the biggest bottleneck fixed | 6 |
-| 8 | Memory check | See a warning before a run that is too heavy | 6 |
+| 7 | Benchmark | Get real generations per second, with the biggest bottleneck fixed | 3, 4 |
+| 8 | Memory check | See a warning before a run that is too heavy | 4 |
 | 9 | First window | Pick images, start, watch target and best side by side, stop | 4 |
-| 10 | Full settings and controls | Change every setting, see thumbnails and warnings, pause and resume | 5, 8, 9 |
+| 10 | Full settings and controls | Change every setting, see thumbnails and warnings, pause and resume | 5, 8, 9, 21 |
 | 11 | Live details | See island previews, the fitness chart and the history slider | 9 |
 | 12 | SVG export | Export an SVG when all blocks are SVGs | 2 |
+| 21 | Blocks keep their colors | Choose for each block whether it may be recolored | 4 |
 | 13 | README | Set the app up and understand each setting from the README | 7, 10, 11, 12 |
 
 Tests ship inside the slice they cover.
@@ -101,11 +101,12 @@ Tests ship inside the slice they cover.
 - **Crossover:** 5% of children in the small stages, off in the final stage, where a crossover child costs almost a full redraw. A run with one stage has no crossover.
 - **Similarity:** `1 - RMSE / RMSE of the plain background`, never below 0%. A plain background is 0% and an identical picture is 100%.
 - **Threads:** islands run on threads inside one process, in Numba code that releases the GIL. There are no worker processes or shared memory. Only SVGs are drawn in a short-lived process each, because resvg keeps all threads waiting and can crash. A hard crash in compiled code closes the app, and the run resumes from its checkpoint.
-- **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
+- **Device:** CPU only. A finished GPU version was slower at 128 and 320 px and level at 640 px with the default settings, for a large PyTorch download. It is kept on the `apple-gpu` branch.
+- **Block colors:** each block has a setting for whether it may be recolored, on by default. Without it, a block keeps its original colors and is only moved, resized, rotated, faded and reordered. No block is ever stretched or skewed.
 - **Checkpoints:** saved every 10 seconds and at the end, latest run only, with a "Resume last run" button. The file holds copies of the images. A resumed run ends with the same picture as an uninterrupted one. Resuming a finished run only saves its picture again.
 - **History:** genes of the best individual at up to 200 points in the run (fewer above about 8900 blocks, to keep checkpoints small), redrawn when the slider moves.
 - **Starter blocks:** triangles, a circle and a square. More blocks come from the user.
-- **Platform:** macOS on Apple silicon. Windows, Linux and CUDA are out of scope for now. Tests run locally, with no GitHub Actions.
+- **Platform:** macOS on Apple silicon. Windows, Linux and GPUs are out of scope. Tests run locally, with no GitHub Actions.
 - **Start:** one terminal command. `uv run` installs what is missing from the locked versions in `uv.lock`.
 - **License:** MIT.
 - **Merging:** one pull request per ticket, merged after an independent review and passing tests.

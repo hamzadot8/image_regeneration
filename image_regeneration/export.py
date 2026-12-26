@@ -31,7 +31,11 @@ def save_png(renderer: CpuRenderer, genes: np.ndarray, size: int, path: Path) ->
 
 
 def save_svg(
-    renderer: CpuRenderer, blocks: list[SvgBlock], genes: np.ndarray, size: int, path: Path
+    renderer: CpuRenderer,
+    blocks: list[SvgBlock],
+    genes: np.ndarray,
+    size: int,
+    path: Path,
 ) -> None:
     """Save an individual as an SVG that looks like its PNG and stays sharp at any size.
 
