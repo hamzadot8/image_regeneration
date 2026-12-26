@@ -25,11 +25,16 @@ from image_regeneration.genes import (
     randomize,
     scale_limits,
 )
+from image_regeneration.images import shrink
 from image_regeneration.renderers import CpuRenderer, covered_area, draw, squared_error
 
+# Longest side in pixels of each smaller stage, and the share of the generations after which
+# it ends. The rest runs at full size. Small generations are quicker, so the stages take
+# about 40%, 40% and 20% of the time at 640 px.
+SMALLER_STAGES = ((128, 0.64), (320, 0.95))
 FIRST_STEP = 0.1  # size of a mutation at the start and end of a run
 LAST_STEP = 0.01
-CROSSOVER_RATE = 0.05  # share of children
+CROSSOVER_RATE = 0.05  # share of children in the smaller stages
 MOVE_RATE = 0.05  # share of mutations that change the draw order
 REPLACE_RATE = 0.06
 SWAP_RATE = 0.03
@@ -39,25 +44,55 @@ MAX_AREAS = 64
 
 
 class Island:
-    """One population evolving on one CPU thread."""
+    """One population evolving on one CPU thread, from low to high resolution.
+
+    `renderer`, `canvases` and `errors` are those of the current stage, which depends only
+    on `generation`.
+    """
 
     def __init__(
         self, settings: Settings, renderer: CpuRenderer, rng: np.random.Generator
     ) -> None:
-        """Start from random individuals. All later randomness also comes from `rng`."""
+        """Start from random individuals. All later randomness also comes from `rng`.
+
+        `renderer` holds the target at its final size.
+        """
         self.settings = settings
-        self.renderer = renderer
         self.rng = rng
         self.generation = 0
-        target = renderer.target
-        height, width = target.shape[:2]
+        # Each stage's renderer and the generation at which it ends.
+        self._stages = [
+            (
+                CpuRenderer(shrink(renderer.target, size), renderer.blocks),
+                int(end * settings.generations),
+            )
+            for size, end in SMALLER_STAGES
+            # Skip a stage so small that its smallest block would exceed the largest allowed.
+            if size < max(renderer.target.shape[:2])
+            and settings.min_block_px <= settings.max_block_fraction * size
+        ]
+        self._stages.append((renderer, settings.generations))
+        self.renderer = self._stage()[0]
+        target = self.renderer.target
         self.population = np.stack(
             [
                 random_individual(settings, len(renderer.blocks[0]), target, rng)
                 for _ in range(settings.population)
             ]
         )
-        self.canvases = renderer.render(self.population, width, height)
+        self._score_everyone()
+
+    def _stage(self) -> tuple[CpuRenderer, int]:
+        """Return the current stage's renderer and the generation at which it ends."""
+        return next(
+            (stage for stage in self._stages if self.generation < stage[1]), self._stages[-1]
+        )
+
+    def _score_everyone(self) -> None:
+        """Redraw and score the whole population at the current stage's size."""
+        target = self.renderer.target
+        height, width = target.shape[:2]
+        self.canvases = self.renderer.render(self.population, width, height)
         everything = np.array([0, 0, width, height])
         self.errors = np.array(
             [squared_error(canvas, target, everything) for canvas in self.canvases]
@@ -75,22 +110,29 @@ class Island:
         during a call, which cannot be interrupted, so keep calls short.
         """
         stop = min(self.generation + generations, self.settings.generations)
-        _evolve(
-            self.population,
-            self.errors,
-            self.canvases,
-            self.renderer.target,
-            self.renderer.background,
-            self.renderer.blocks,
-            scale_limits(self.settings, self.renderer.target),
-            self.settings.colors_from_target,
-            self.settings.mutated_genes,
-            self.generation,
-            stop,
-            self.settings.generations,
-            self.rng,
-        )
-        self.generation = stop
+        while self.generation < stop:
+            stage_stop = min(stop, self._stage()[1])
+            _evolve(
+                self.population,
+                self.errors,
+                self.canvases,
+                self.renderer.target,
+                self.renderer.background,
+                self.renderer.blocks,
+                scale_limits(self.settings, self.renderer.target),
+                self.settings.colors_from_target,
+                self.settings.mutated_genes,
+                # At full size a crossover child costs almost a full redraw.
+                0.0 if self.renderer is self._stages[-1][0] else CROSSOVER_RATE,
+                self.generation,
+                stage_stop,
+                self.settings.generations,
+                self.rng,
+            )
+            self.generation = stage_stop
+            if self.renderer is not self._stage()[0]:
+                self.renderer = self._stage()[0]
+                self._score_everyone()
 
 
 @njit(nogil=True, cache=True)
@@ -104,6 +146,7 @@ def _evolve(
     limits: tuple[float, float],
     colors_from_target: bool,
     mutated_genes: int,
+    crossover_rate: float,
     start: int,
     stop: int,
     generations: int,
@@ -121,7 +164,7 @@ def _evolve(
             parent = population[index]
             child[:] = parent
             area_count = 0
-            if len(population) > 1 and rng.random() < CROSSOVER_RATE:
+            if len(population) > 1 and rng.random() < crossover_rate:
                 partner = _tournament(errors, rng)
                 if partner == index:
                     partner = (index + 1) % len(population)

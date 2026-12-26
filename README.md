@@ -19,7 +19,7 @@ uv pip install -r requirements.txt
 .venv/bin/python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
 ```
 
-The similarity is logged while it runs. A default run takes a minute or two. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
+The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs. It can drop when the size grows, because finer detail starts to count. A default run takes about a minute. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
 
 Add `--help` to see every setting.
 
