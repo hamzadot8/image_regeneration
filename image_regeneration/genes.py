@@ -5,10 +5,12 @@ Nothing in it depends on the canvas resolution, so it can be drawn at any size.
 """
 
 import numpy as np
+from numba import njit
 
 from image_regeneration.config import Settings
 
-# Numba caches compiled code per source file, so delete __pycache__ after changing these.
+# Numba caches compiled code per source file and does not notice changes in the files it
+# imports, so delete __pycache__ after changing these or compiled code in renderers.py.
 BLOCK = 0  # index of the block image
 X = 1  # block center, fraction of the canvas width
 Y = 2  # block center, fraction of the canvas height
@@ -21,27 +23,53 @@ OPACITY = 8  # 0..1
 GENE_SIZE = 9
 
 
+def scale_limits(settings: Settings, target: np.ndarray) -> tuple[float, float]:
+    """Return the smallest and largest SCALE a gene may have on this target."""
+    smallest = settings.min_block_px / max(target.shape[:2])
+    # On a tiny target the pixel minimum can exceed the fraction maximum.
+    return smallest, max(smallest, settings.max_block_fraction)
+
+
 def random_individual(
     settings: Settings, block_kinds: int, target: np.ndarray, rng: np.random.Generator
 ) -> np.ndarray:
     """Return randomly placed blocks, tinted from the target or at random."""
-    count = settings.block_count
-    height, width = target.shape[:2]
-    smallest = settings.min_block_px / max(height, width)
-    # On a tiny target the pixel minimum can exceed the fraction maximum.
-    largest = max(smallest, settings.max_block_fraction)
-
-    genes = np.empty((count, GENE_SIZE), np.float32)
-    genes[:, BLOCK] = rng.integers(block_kinds, size=count)
-    genes[:, [X, Y]] = rng.random((count, 2))
-    genes[:, SCALE] = smallest * (largest / smallest) ** rng.random(count)
-    genes[:, ROTATION] = rng.uniform(0, 2 * np.pi, count)
-    if settings.colors_from_target:
-        # A position can round up to exactly 1.0, one past the last pixel.
-        rows = np.minimum(genes[:, Y] * height, height - 1).astype(int)
-        columns = np.minimum(genes[:, X] * width, width - 1).astype(int)
-        genes[:, RED : BLUE + 1] = target[rows, columns]
-    else:
-        genes[:, RED : BLUE + 1] = rng.random((count, 3))
-    genes[:, OPACITY] = rng.uniform(0.3, 1, count)
+    genes = np.empty((settings.block_count, GENE_SIZE), np.float32)
+    randomize(
+        genes,
+        block_kinds,
+        scale_limits(settings, target),
+        target,
+        settings.colors_from_target,
+        rng,
+    )
     return genes
+
+
+@njit(nogil=True, cache=True)
+def randomize(
+    genes: np.ndarray,
+    block_kinds: int,
+    limits: tuple[float, float],
+    target: np.ndarray,
+    colors_from_target: bool,
+    rng: np.random.Generator,
+) -> None:
+    """Overwrite every gene with a random one."""
+    height, width = target.shape[:2]
+    smallest, largest = limits
+    for gene in genes:
+        gene[BLOCK] = rng.integers(0, block_kinds)
+        gene[X] = rng.random()
+        gene[Y] = rng.random()
+        gene[SCALE] = smallest * (largest / smallest) ** rng.random()
+        gene[ROTATION] = rng.uniform(0, 2 * np.pi)
+        if colors_from_target:
+            # A position can round up to exactly 1.0, one past the last pixel.
+            row = min(int(gene[Y] * height), height - 1)
+            column = min(int(gene[X] * width), width - 1)
+            gene[RED : BLUE + 1] = target[row, column]
+        else:
+            for channel in (RED, GREEN, BLUE):
+                gene[channel] = rng.random()
+        gene[OPACITY] = rng.uniform(0.3, 1)

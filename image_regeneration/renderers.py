@@ -47,9 +47,9 @@ class CpuRenderer:
     def render(self, population: np.ndarray, width: int, height: int) -> np.ndarray:
         """See Renderer.render."""
         pictures = np.empty((len(population), height, width, 3), np.float32)
-        pictures[:] = self.background
+        everything = np.array([0, 0, width, height])
         for picture, genes in zip(pictures, population):
-            _draw(picture, genes, self.blocks)
+            draw(picture, everything, genes, self.blocks, self.background)
         return pictures
 
     def score(self, population: np.ndarray) -> np.ndarray:
@@ -64,36 +64,99 @@ class CpuRenderer:
 
 
 @njit(nogil=True, fastmath=True, cache=True)
-def _draw(canvas: np.ndarray, genes: np.ndarray, blocks: tuple[np.ndarray, ...]) -> None:
-    """Blend each gene's block over the canvas, visiting only the pixels it covers.
+def squared_error(picture: np.ndarray, target: np.ndarray, area: np.ndarray) -> float:
+    """Return the summed squared difference inside an area (left, top, right, bottom).
 
+    Summing in float64 keeps millions of partial updates from drifting off a full sum.
+    """
+    total = 0.0
+    for row in range(area[1], area[3]):
+        for column in range(area[0], area[2]):
+            for channel in range(3):
+                difference = picture[row, column, channel] - target[row, column, channel]
+                total += difference * difference
+    return total
+
+
+@njit(nogil=True, fastmath=True, cache=True)
+def _placement(
+    gene: np.ndarray, blocks: tuple[np.ndarray, ...], width: int, height: int
+) -> tuple[int, float, float, float, float]:
+    """Return a block's texture level, cos, sin, half its side and its reach, in pixels."""
+    size = gene[SCALE] * max(height, width)
+    level = 0
+    while level < len(blocks) - 1 and blocks[level + 1].shape[1] - 2 >= size:
+        level += 1
+    texels = blocks[level].shape[1] - 2
+    cos = np.float32(math.cos(gene[ROTATION]))
+    sin = np.float32(math.sin(gene[ROTATION]))
+    # Half the block plus the half texel over which its edge fades out.
+    half = size * (texels + 1) / (2 * texels)
+    return level, cos, sin, half, half * (abs(cos) + abs(sin))
+
+
+@njit(nogil=True, fastmath=True, cache=True)
+def covered_area(
+    gene: np.ndarray, blocks: tuple[np.ndarray, ...], width: int, height: int
+) -> tuple[int, int, int, int]:
+    """Return the pixels a gene can touch as (left, top, right, bottom), empty if none."""
+    reach = _placement(gene, blocks, width, height)[4]
+    center_x = np.float32(gene[X] * width - 0.5)
+    center_y = np.float32(gene[Y] * height - 0.5)
+    return (
+        max(0, math.ceil(center_x - reach)),
+        max(0, math.ceil(center_y - reach)),
+        min(width, math.floor(center_x + reach) + 1),
+        min(height, math.floor(center_y + reach) + 1),
+    )
+
+
+@njit(nogil=True, fastmath=True, cache=True)
+def draw(
+    canvas: np.ndarray,
+    area: np.ndarray,
+    genes: np.ndarray,
+    blocks: tuple[np.ndarray, ...],
+    background: np.ndarray,
+) -> None:
+    """Redraw an area (left, top, right, bottom) of the canvas from the background up.
+
+    Each gene's block is blended over it, visiting only the pixels the block covers.
     Canvas pixels are mapped back into the texture and sampled bilinearly, with pixel
     centers at +0.5. The explicit float32 values keep Numba from switching to float64,
     which would be slower and would not match a GPU.
     """
     height, width = canvas.shape[:2]
+    area_left, area_top, area_right, area_bottom = area[0], area[1], area[2], area[3]
+    for row in range(area_top, area_bottom):
+        for column in range(area_left, area_right):
+            for channel in range(3):
+                canvas[row, column, channel] = background[channel]
     one = np.float32(1)
+    # Reach of a block of size 1, at 45 degrees with the smallest texture's wide edge.
+    smallest_texels = blocks[-1].shape[1] - 2
+    longest_reach = np.float32((smallest_texels + 1) / (2 * smallest_texels) * math.sqrt(2))
     for index in range(len(genes)):
         gene = genes[index]
-        size = gene[SCALE] * max(height, width)
-        level = 0
-        while level < len(blocks) - 1 and blocks[level + 1].shape[1] - 2 >= size:
-            level += 1
-        texture = blocks[level][int(gene[BLOCK])]
-        texels = texture.shape[0] - 2
-
-        cos = np.float32(math.cos(gene[ROTATION]))
-        sin = np.float32(math.sin(gene[ROTATION]))
         # Block center, measured from the center of pixel 0.
         center_x = np.float32(gene[X] * width - 0.5)
         center_y = np.float32(gene[Y] * height - 0.5)
-        # Half the block plus the half texel over which its edge fades out.
-        half = size * (texels + 1) / (2 * texels)
-        reach = half * (abs(cos) + abs(sin))
-        top = max(0, math.ceil(center_y - reach))
-        bottom = min(height, math.floor(center_y + reach) + 1)
+        # Most blocks miss a small area, so rule them out before the slower trigonometry.
+        reach = gene[SCALE] * max(height, width) * longest_reach
+        if (
+            center_x + reach < area_left
+            or center_x - reach > area_right
+            or center_y + reach < area_top
+            or center_y - reach > area_bottom
+        ):
+            continue
+        level, cos, sin, half, reach = _placement(gene, blocks, width, height)
+        texture = blocks[level][int(gene[BLOCK])]
+        texels = texture.shape[0] - 2
+        top = max(area_top, math.ceil(center_y - reach))
+        bottom = min(area_bottom, math.floor(center_y + reach) + 1)
 
-        texels_per_pixel = np.float32(texels / size)
+        texels_per_pixel = np.float32(texels / (gene[SCALE] * max(height, width)))
         # Texture center in the bordered texture, measured from the center of texel 0.
         middle = np.float32((texels + 1) / 2)
         last = np.float32(texels + 1)
@@ -101,16 +164,14 @@ def _draw(canvas: np.ndarray, genes: np.ndarray, blocks: tuple[np.ndarray, ...])
         for row in range(top, bottom):
             dy = np.float32(row) - center_y
             # Clip the row to the rotated square: |slope * dx + offset| <= half on both axes.
-            first_x = max(0.0, center_x - reach)
-            last_x = min(width - 1.0, center_x + reach)
+            first_x = max(area_left, center_x - reach)
+            last_x = min(area_right - 1.0, center_x + reach)
             for slope, offset in ((cos, sin * dy), (-sin, cos * dy)):
                 if abs(slope) > 1e-6:
                     edge_a = center_x + (-half - offset) / slope
                     edge_b = center_x + (half - offset) / slope
                     first_x = max(first_x, min(edge_a, edge_b))
                     last_x = min(last_x, max(edge_a, edge_b))
-                elif abs(offset) > half:
-                    last_x = -1.0
             for column in range(math.ceil(first_x), math.floor(last_x) + 1):
                 dx = np.float32(column) - center_x
                 u = (cos * dx + sin * dy) * texels_per_pixel + middle

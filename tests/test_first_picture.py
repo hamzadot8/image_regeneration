@@ -205,6 +205,10 @@ def test_similarity_of_single_color_target() -> None:
         {"max_block_fraction": 1.5},
         {"max_block_fraction": float("nan")},
         {"seed": -1},
+        {"population": 0},
+        {"generations": 0},
+        {"mutated_genes": 0},
+        {"mutated_genes": 6, "block_count": 5},
     ],
     ids=str,
 )
@@ -217,7 +221,8 @@ def test_bad_settings_are_rejected(change: dict[str, float]) -> None:
 def test_command_writes_a_repeatable_picture(tmp_path: Path, extra: list[str]) -> None:
     outputs = [tmp_path / "a.png", tmp_path / "b.png"]
     for output in outputs:
-        assert main([str(LANDSCAPE), *map(str, TRIANGLES), "-o", str(output), *extra]) == 0
+        argv = [str(LANDSCAPE), *map(str, TRIANGLES), "-o", str(output), "--generations", "20"]
+        assert main([*argv, *extra]) == 0
     with Image.open(outputs[0]) as picture:
         assert picture.size == (640, 427)
     assert outputs[0].read_bytes() == outputs[1].read_bytes()
@@ -238,6 +243,8 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
     locked = tmp_path / "locked"
     locked.mkdir(mode=0)
     out = str(tmp_path / "out.png")
+    folder = tmp_path / "folder.png"
+    folder.mkdir()
     cases = [
         (["missing.png", str(good), "-o", out], "File not found: missing.png"),
         ([str(corrupt), str(good), "-o", out], "Cannot read"),
@@ -249,6 +256,8 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
         ([str(good), str(good), "-o", str(tmp_path / "GOOD.png")], "overwrite an input"),
         ([str(good), str(good), "-o", str(tmp_path / "out.jpg")], "must be a .png"),
         ([str(good), str(good), "-o", str(tmp_path / "no" / "out.png")], "Cannot write"),
+        ([str(good), str(good), "-o", str(folder)], "it is a folder"),
+        ([str(good), str(good), "-o", out, "--output-size", "5000"], "Output size must be"),
     ]
     for argv, message in cases:
         caplog.clear()
