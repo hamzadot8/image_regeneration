@@ -26,7 +26,7 @@ from image_regeneration.genes import (
     scale_limits,
 )
 from image_regeneration.images import load_blocks, load_target
-from image_regeneration.renderers import CpuRenderer
+from image_regeneration.renderers import CpuRenderer, covered_area
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 LANDSCAPE = SAMPLES / "landscape.svg"
@@ -340,6 +340,25 @@ def test_partial_redraws_match_full_ones(
     assert np.abs(evolving.canvases - pictures).max() < 1e-5
     errors = ((pictures - renderer.target) ** 2).sum((1, 2, 3), dtype=np.float64)
     assert evolving.errors == pytest.approx(errors, rel=1e-6)
+
+
+def test_outlines_leave_out_only_transparent_pixels(mixed: CpuRenderer) -> None:
+    around = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+    wide = np.broadcast_to(np.stack([np.cos(around), np.sin(around)], 1), mixed.blocks.outlines.shape)
+    unclipped = mixed.blocks._replace(outlines=wide.astype(np.float32))
+    settings = Settings(block_count=300, max_block_fraction=1)
+    genes = random_individual(settings, len(wide[0]), mixed.target, np.random.default_rng(0))
+    for size in (5, 60, 400, 1100):
+        pictures = [
+            CpuRenderer(mixed.target, blocks).render(genes[np.newaxis], size, size)
+            for blocks in (mixed.blocks, unclipped)
+        ]
+        assert np.array_equal(*pictures)
+    # Upright, the narrow triangle needs far less than the square around it.
+    narrow = [LANDSCAPE, *BLOCKS].index(SAMPLES / "blocks" / "triangle-narrow.svg")
+    gene = np.array([narrow, 0.5, 0.5, 0.5, 0, 1, 1, 1, 1], np.float32)
+    left, top, right, bottom = covered_area(gene, mixed.blocks, 400, 400)
+    assert bottom - top > 180 and right - left < 120
 
 
 def test_overlapping_areas_are_merged() -> None:

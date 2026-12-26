@@ -61,6 +61,7 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `memory` | Estimate the memory of a run, warn or refuse when it is too much |
 | `checkpoint` | Save the latest run to one file and load it again |
 | `export` | High-resolution PNG and SVG from genes |
+| `benchmark` | Report real generations per second on this Mac |
 | `session` | What the window shows and does, without Tk; talks to `islands` only through a bounded queue |
 | `ui` | Tkinter window; draws the session |
 
@@ -93,9 +94,10 @@ Tests ship inside the slice they cover.
 ## Decisions
 
 - **Targets:** any picture, such as landscapes, faces or animals. No tuning for one kind.
-- **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 40%, 40% and 20% of the time. That is 64%, 31% and 5% of the generations: a generation of 4 individuals took 0.16, 0.34 and 0.97 ms at those sizes on one M2 Pro core. Stages at or above the final or target size are skipped, as are those where the smallest block would exceed the largest.
-- **Evolution:** 6 islands of 4 individuals, 2000 blocks, one gene mutated per child, 160,000 generations (about a minute on an M2 Pro). All adjustable.
+- **Size:** evolution runs at 128, then 320, then 640 px on the longest side, for about 45%, 40% and 15% of the time. That is 64%, 31% and 5% of the generations: a generation of 4 individuals took 0.09, 0.17 and 0.40 ms at those sizes on one M2 Pro core. Stages at or above the final or target size are skipped, as are those where the smallest block would exceed the largest.
+- **Evolution:** 6 islands of 4 individuals, 2000 blocks, one gene mutated per child, 160,000 generations (about half a minute on an M2 Pro). All adjustable.
 - **Islands:** each has its own random numbers and mutation sizes from 0.7 to 1.3 times the default. Every 1000 generations all islands wait for each other, then each one's best replaces the weakest of the next if it is better. Waiting at fixed generations makes a seed repeatable.
+- **Drawing:** a child only redraws the area it changes, and a block only the pixels inside an octagon around its visible part. A scan over all 2000 blocks finds those that touch the area. It is about a tenth of the time at 128 px and less above, so there is no spatial index.
 - **Selection:** a child replaces its own parent only if it scores better. Once per generation a tournament winner overwrites a weaker individual.
 - **Block size:** from 3 px at the current stage up to 12% of the longest side.
 - **Mutation step:** shrinks from 0.1 to 0.01 over the run.

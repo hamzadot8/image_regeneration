@@ -35,7 +35,7 @@ With arguments, the same command works without a window:
 uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
 ```
 
-The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs, always measured at up to 640 px. A default run takes about a minute and leaves at least one CPU core free. Press Ctrl+C to stop early and save the best picture so far. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
+The run starts at 128 px, moves to 320 px and finishes at `--resolution` (640 px). The similarity is logged while it runs, always measured at up to 640 px. A default run takes about half a minute on an M2 Pro and leaves at least one CPU core free. Press Ctrl+C to stop early and save the best picture so far. For a quick look, add `--resolution 128 --generations 20000`. The PNG is redrawn from the blocks, so `--output-size 2048` stays sharp whatever size it evolved at.
 
 When every block is an SVG, `-o picture.svg` saves a picture that stays sharp at any zoom. Large exports open fastest in Chrome.
 
@@ -60,6 +60,14 @@ uv run python -m image_regeneration --resume -o picture.png
 This continues the latest run, also one from the window, with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
 
 Runs in the window and on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+
+## Benchmark
+
+```sh
+uv run python -m image_regeneration.benchmark
+```
+
+This takes under a minute and reports how many generations per second your Mac reaches with the default settings at 128, 320 and 640 px, for one island and for all of them together. Close other apps first: they slow it down, and it warns when they used the CPU.
 
 ## Test
 
