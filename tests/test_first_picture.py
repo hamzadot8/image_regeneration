@@ -1,6 +1,7 @@
 """Tests for block preparation, color modes, rendering, scoring and the command line."""
 
 import logging
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from image_regeneration.renderers import CpuRenderer, similarity
 
 SAMPLES = Path(__file__).parent.parent / "samples"
 LANDSCAPE = SAMPLES / "landscape.svg"
-TRIANGLES = sorted((SAMPLES / "blocks").glob("*.svg"))
+TRIANGLES = sorted((SAMPLES / "blocks").glob("triangle-*.svg"))
 
 
 def save_png(path: Path, color: tuple[int, ...], size: tuple[int, int] = (64, 64)) -> Path:
@@ -85,11 +86,28 @@ def test_svg_block_is_sharp_and_transparent_outside(tmp_path: Path) -> None:
     assert (block[:128] == 0).all()
 
 
-@pytest.mark.parametrize("path", TRIANGLES, ids=lambda path: path.stem)
-def test_sample_blocks_have_shape_and_transparency(path: Path) -> None:
-    alpha = texture(path)[..., 1]
+def test_svg_physical_units_are_read(tmp_path: Path) -> None:
+    (tmp_path / "ink.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="80mm" height="40mm" viewBox="0 0 80 40">'
+        '<rect width="80" height="40"/></svg>'
+    )
+    assert load_target(tmp_path / "ink.svg", 64).shape == (32, 64, 3)
+
+
+@pytest.mark.parametrize(
+    ("name", "covered"),
+    [
+        ("circle", np.pi / 4),
+        ("square", 1),
+        ("triangle-equilateral", 0.435),
+        ("triangle-narrow", 0.2),
+        ("triangle-right", 0.5),
+    ],
+)
+def test_sample_blocks_have_the_right_shape(name: str, covered: float) -> None:
+    alpha = texture(SAMPLES / "blocks" / f"{name}.svg")[..., 1]
     assert alpha.max() == 1
-    assert 0.1 < alpha.mean() < 0.6
+    assert alpha.mean() == pytest.approx(covered, abs=0.01)
 
 
 def test_colors_come_from_target_or_are_random() -> None:
@@ -210,13 +228,25 @@ def test_command_explains_bad_input(tmp_path: Path, caplog: pytest.LogCaptureFix
     corrupt.write_bytes(b"\x89PNG\r\n\x1a\nnot really")
     clear = save_png(tmp_path / "clear.png", (0, 0, 0, 0))
     good = save_png(tmp_path / "good.png", (9, 9, 9, 255))
+    # A rotated photo with text where its metadata needs a number.
+    broken_exif = tmp_path / "exif.jpg"
+    Image.new("RGB", (8, 8)).save(
+        broken_exif,
+        exif=b"Exif\0\0II*\0"
+        + struct.pack("<IHHHIHHHHI4sI", 8, 2, 274, 3, 1, 6, 0, 297, 2, 3, b"hi", 0),
+    )
+    locked = tmp_path / "locked"
+    locked.mkdir(mode=0)
     out = str(tmp_path / "out.png")
     cases = [
         (["missing.png", str(good), "-o", out], "File not found: missing.png"),
         ([str(corrupt), str(good), "-o", out], "Cannot read"),
+        ([str(broken_exif), str(good), "-o", out], "Cannot read"),
+        ([str(locked / "a.png"), str(good), "-o", out], "Permission denied"),
         ([str(good), str(clear), "-o", out], "fully transparent"),
         ([str(good), str(good), "-o", out, "--block-count", "0"], "Block count must be"),
         ([str(good), str(good), "-o", str(good)], "overwrite an input"),
+        ([str(good), str(good), "-o", str(tmp_path / "GOOD.png")], "overwrite an input"),
         ([str(good), str(good), "-o", str(tmp_path / "out.jpg")], "must be a .png"),
         ([str(good), str(good), "-o", str(tmp_path / "no" / "out.png")], "Cannot write"),
     ]

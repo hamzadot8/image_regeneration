@@ -1,6 +1,7 @@
 """Load targets and turn block images into tintable textures."""
 
 import io
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -16,12 +17,14 @@ LUMINANCE = np.array([0.2126, 0.7152, 0.0722], np.float32)
 
 def _load_rgba(path: Path, svg_size: int) -> Image.Image:
     """Load a PNG, JPG or SVG. SVGs are drawn with `svg_size` as their longest side."""
-    if not path.is_file():
-        raise InputError(f"File not found: {path}")
     try:
+        # Check access here, because resvg does not say why it cannot open a file.
+        path.open("rb").close()
         if path.suffix.lower() == ".svg":
             source = io.BytesIO(
-                resvg_py.svg_to_bytes(svg_path=str(path), width=svg_size, height=svg_size)
+                resvg_py.svg_to_bytes(
+                    svg_path=str(path), width=svg_size, height=svg_size, dpi=96
+                )
             )
         else:
             source = path
@@ -31,8 +34,17 @@ def _load_rgba(path: Path, svg_size: int) -> Image.Image:
                 # Pillow clips 16-bit greys to white instead of scaling them.
                 upright = Image.fromarray((np.asarray(upright) >> 8).astype(np.uint8))
             return upright.convert("RGBA")
+    except FileNotFoundError as error:
+        raise InputError(f"File not found: {path}") from error
     # Pillow reports damaged files with any of these, depending on where the damage is.
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as error:
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        SyntaxError,
+        struct.error,
+        Image.DecompressionBombError,
+    ) as error:
         raise InputError(f"Cannot read {path} as a PNG, JPG or SVG image: {error}") from error
 
 

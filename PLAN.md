@@ -71,7 +71,7 @@ Each slice can be run and checked by itself.
 
 | # | Slice | After it you can | Needs |
 |---|---|---|---|
-| 1 | First picture | Give a target and blocks on the command line and get a scored PNG of randomly placed blocks. Includes a sample target and triangle blocks. | - |
+| 1 | First picture | Give a target and blocks on the command line and get a scored PNG of randomly placed blocks. Includes a sample target and simple blocks. | - |
 | 2 | One island evolves | Watch similarity climb over a run, in both color modes, and get a sharp PNG re-rendered from genes | 1 |
 | 3 | Low to high resolution | Evolve small first, then refine, with everyone re-scored at each step | 2 |
 | 4 | Many islands | Run islands in parallel with migration, stop quickly and leave nothing behind | 2 |
@@ -101,7 +101,7 @@ Tests ship inside the slice they cover.
 - **Device:** Auto times CPU and GPU at each resolution stage and picks the faster. The user can force either one.
 - **Checkpoints:** saved every 10 seconds, latest run only, with a "Resume last run" button.
 - **History:** genes of the best individual at up to 200 points in the run, redrawn when the slider moves.
-- **Starter blocks:** triangles. More blocks come from the user.
+- **Starter blocks:** triangles, a circle and a square. More blocks come from the user.
 - **Platform:** macOS on Apple silicon. Windows, Linux and CUDA are out of scope for now. Tests run locally, with no GitHub Actions.
 - **Start:** one terminal command.
 - **License:** MIT.

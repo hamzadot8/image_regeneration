@@ -25,7 +25,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("target", type=Path, help="PNG, JPG or SVG picture to rebuild")
     parser.add_argument("blocks", type=Path, nargs="+", help="PNG or SVG block images")
     parser.add_argument("-o", "--output", type=Path, required=True, help="PNG file to write")
-    parser.add_argument("--block-count", type=int, default=Settings.block_count)
+    parser.add_argument(
+        "--block-count", type=int, default=Settings.block_count, help="number of blocks"
+    )
     parser.add_argument(
         "--resolution", type=int, default=Settings.resolution, help="longest side in pixels"
     )
@@ -59,8 +61,6 @@ def _run(args: argparse.Namespace) -> None:
     )
     if args.output.suffix.lower() != ".png":
         raise InputError(f"Output must be a .png file, got {args.output}")
-    if args.output.resolve() in [path.resolve() for path in (args.target, *args.blocks)]:
-        raise InputError(f"Output would overwrite an input image: {args.output}")
 
     target = load_target(args.target, settings.resolution)
     renderer: Renderer = CpuRenderer(target, load_blocks(args.blocks))
@@ -70,6 +70,11 @@ def _run(args: argparse.Namespace) -> None:
     height, width = target.shape[:2]
     picture = renderer.render(population, width, height)[0]
     try:
+        # samefile also catches the same name in another case, which macOS treats as one file.
+        if args.output.exists() and any(
+            args.output.samefile(path) for path in (args.target, *args.blocks)
+        ):
+            raise InputError(f"Output would overwrite an input image: {args.output}")
         Image.fromarray((picture * 255).round().astype(np.uint8)).save(args.output)
     except OSError as error:
         raise InputError(f"Cannot write {args.output}: {error.strerror or error}") from error
