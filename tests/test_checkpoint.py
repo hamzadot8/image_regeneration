@@ -30,7 +30,13 @@ BLOCKS = sorted((SAMPLES / "blocks").glob("*.svg"))
 BLOCK_FILES = [(path, path.read_bytes()) for path in BLOCKS]
 # Stages end at generations 1280 and 1900, both between migrations.
 SETTINGS = Settings(
-    block_count=80, resolution=400, islands=4, generations=2000, migration_interval=300, seed=3
+    block_count=80,
+    resolution=400,
+    islands=4,
+    generations=2000,
+    migration_interval=300,
+    seed=3,
+    device="cpu",
 )
 
 
@@ -303,7 +309,9 @@ def test_history_stays_small_and_evenly_spread(
 
 
 def test_ctrl_c_and_resume_match_an_uninterrupted_run(tmp_path: Path) -> None:
-    options = "--resolution 96 --block-count 80 --generations 30000 --islands 3".split()
+    options = (
+        "--resolution 96 --block-count 80 --generations 30000 --islands 3 --device cpu".split()
+    )
     originals = tmp_path / "originals"
     originals.mkdir()
     inputs = [originals / path.name for path in (LANDSCAPE, *BLOCKS)]

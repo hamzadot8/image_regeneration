@@ -12,6 +12,11 @@ dependencies = [
     "resvg-py==0.6.0",
 ]
 
+[project.optional-dependencies]
+gpu = [
+    "torch==2.16.0",
+]
+
 [dependency-groups]
 dev = ["pytest==9.2.0"]
 

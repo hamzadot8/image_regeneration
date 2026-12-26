@@ -43,7 +43,7 @@ def no_threads_left() -> Iterator[None]:
     assert set(threading.enumerate()) <= before
 
 
-def settings(**changes: float) -> Settings:
+def settings(**changes: float | str) -> Settings:
     """Return settings that are quick to evolve."""
     return Settings(
         **{
@@ -52,6 +52,7 @@ def settings(**changes: float) -> Settings:
             "islands": 3,
             "generations": 600,
             "migration_interval": 100,
+            "device": "cpu",
         }
         | changes
     )
@@ -315,7 +316,7 @@ def test_an_error_while_scoring_still_ends_the_run(
 
 def test_ctrl_c_saves_the_best_picture(tmp_path: Path) -> None:
     output = tmp_path / "a.png"
-    options = f"--resolution 96 --block-count 80 --generations {ENDLESS}"
+    options = f"--resolution 96 --block-count 80 --generations {ENDLESS} --device cpu"
     # Shells ignore Ctrl+C in background jobs, and the command would inherit that.
     previous = signal.signal(signal.SIGINT, signal.default_int_handler)
     process = subprocess.Popen(

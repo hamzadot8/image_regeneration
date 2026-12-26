@@ -102,7 +102,7 @@ def test_mutation_changes_one_gene_and_uses_every_kind(renderer: CpuRenderer) ->
 
 
 def test_mutation_steps_shrink_over_the_run() -> None:
-    steps = [engine._step_size(progress) for progress in (0, 0.5, 1)]
+    steps = [engine.step_size(progress) for progress in (0, 0.5, 1)]
     assert steps == pytest.approx([0.1, 0.1**1.5, 0.01])
 
     def mean_move(step: float) -> float:
@@ -216,8 +216,9 @@ def test_crossover_is_off_in_the_final_stage(
 ) -> None:
     crossed = []
     cross = engine._cross
-    # Uncompiled, so that it calls the counting function.
+    # Uncompiled, so that they call the counting function.
     monkeypatch.setattr(engine, "_evolve", engine._evolve.py_func)
+    monkeypatch.setattr(engine, "breed", engine.breed.py_func)
     monkeypatch.setattr(engine, "_cross", lambda *args: (crossed.append(1), cross(*args)))
     evolving = island(staged, generations=500, block_count=10)
     evolving.evolve(475)

@@ -36,12 +36,22 @@ Add `--help` to see every setting.
 uv run python -m image_regeneration --resume -o picture.png
 ```
 
-This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
+This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` and `--device` are the only other options it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted, as long as it continues on the same device. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
 
 Runs on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. Runs in the window are not saved yet. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+
+### Use the Apple GPU
+
+```sh
+uv run --extra gpu python -m image_regeneration
+```
+
+This opens the window, and takes the same arguments as the command line. The first time, it installs PyTorch (about 500 MB). Each stage then starts by timing the CPU and the GPU for a moment and continues on the faster one. On the command line, `--device cpu` or `--device gpu` chooses for you. With the default settings the CPU is faster up to 320 px and they are about equal at 640 px. The GPU wins at larger sizes, and sooner with a larger `--population` or `--block-count`. A seed gives a different picture on each device.
 
 ## Test
 
 ```sh
-uv run python -m pytest
+uv run --extra gpu python -m pytest
 ```
+
+Without `--extra gpu`, the tests that need the GPU are skipped.

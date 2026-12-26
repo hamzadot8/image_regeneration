@@ -71,7 +71,8 @@ class Island:
     """One population evolving on one CPU thread, from low to high resolution.
 
     `renderer`, `canvases` and `errors` are those of the current stage, which depends only
-    on `generation`.
+    on `generation`. The GPU evolves without canvases: it sets them to None and leaves
+    entering the next stage to `evolve`.
     """
 
     def __init__(
@@ -137,12 +138,26 @@ class Island:
 
     def _score_everyone(self) -> None:
         """Redraw and score the whole population at the current stage's size."""
+        self.renderer, _ = self._stage()
         target = self.renderer.target
         height, width = target.shape[:2]
-        self.canvases = self.renderer.render(self.population, width, height)
+        self.canvases: np.ndarray | None = self.renderer.render(self.population, width, height)
         everything = np.array([0, 0, width, height])
         self.errors = np.array(
             [squared_error(canvas, target, everything) for canvas in self.canvases]
+        )
+
+    @property
+    def breeding(self) -> tuple:
+        """The last arguments of `breed`, which stay the same during a stage."""
+        return (
+            self.renderer.target,
+            self.renderer.blocks,
+            scale_limits(self.settings, self.renderer.target),
+            self.settings.colors_from_target,
+            self.settings.mutated_genes,
+            # At full size a crossover child costs almost a full redraw.
+            0.0 if self.renderer is self._stages[-1][0] else CROSSOVER_RATE,
         )
 
     @property
@@ -156,32 +171,28 @@ class Island:
         The result does not depend on how a run is split into calls. The GIL is released
         during a call, which cannot be interrupted, so keep calls short.
         """
+        if self.canvases is None:
+            same_stage, errors = self._stage()[0] is self.renderer, self.errors
+            self._score_everyone()
+            if same_stage:
+                self.errors = errors  # running totals, as in IslandState
         stop = min(self.generation + generations, self.settings.generations)
         while self.generation < stop:
-            _, stage_end = self._stage()
-            stage_stop = min(stop, stage_end)
+            stage_stop = min(stop, self.stage_end)
             _evolve(
                 self.population,
                 self.errors,
                 self.canvases,
-                self.renderer.target,
                 self.renderer.background,
-                self.renderer.blocks,
-                scale_limits(self.settings, self.renderer.target),
-                self.settings.colors_from_target,
-                self.settings.mutated_genes,
-                # At full size a crossover child costs almost a full redraw.
-                0.0 if self.renderer is self._stages[-1][0] else CROSSOVER_RATE,
                 self.mutation_scale,
                 self.generation,
                 stage_stop,
                 self.settings.generations,
                 self.rng,
+                self.breeding,
             )
             self.generation = stage_stop
-            renderer, _ = self._stage()
-            if renderer is not self.renderer:
-                self.renderer = renderer
+            if self._stage()[0] is not self.renderer:
                 self._score_everyone()
 
 
@@ -190,50 +201,26 @@ def _evolve(
     population: np.ndarray,
     errors: np.ndarray,
     canvases: np.ndarray,
-    target: np.ndarray,
     background: np.ndarray,
-    blocks: tuple[np.ndarray, ...],
-    limits: tuple[float, float],
-    colors_from_target: bool,
-    mutated_genes: int,
-    crossover_rate: float,
     mutation_scale: float,
     start: int,
     stop: int,
     generations: int,
     rng: np.random.Generator,
+    breeding: tuple,
 ) -> None:
     """Run generations `start` to `stop` of a run of `generations`, updating in place."""
+    target, blocks = breeding[0], breeding[1]
     child = np.empty_like(population[0])
     scratch = np.empty_like(target)
     # A changed gene adds at most two areas: where it was and where it is now.
     areas = np.empty((2 * len(child), 4), np.int64)
     for generation in range(start, stop):
-        step = mutation_scale * _step_size(generation / generations)
+        step = mutation_scale * step_size(generation / generations)
         _spread_winner(population, errors, canvases, blocks, areas, rng)
         for index in range(len(population)):
-            parent = population[index]
-            child[:] = parent
-            area_count = 0
-            if len(population) > 1 and rng.random() < crossover_rate:
-                partner = _tournament(errors, rng)
-                if partner == index:
-                    partner = (index + 1) % len(population)
-                _cross(child, population[partner], rng)
-                area_count = _changed_areas(parent, child, blocks, target, areas)
-            else:
-                for _ in range(mutated_genes):
-                    area_count = _mutate(
-                        child,
-                        step,
-                        blocks,
-                        limits,
-                        target,
-                        colors_from_target,
-                        areas,
-                        area_count,
-                        rng,
-                    )
+            child[:] = population[index]
+            area_count = breed(child, index, population, errors, step, areas, rng, *breeding)
             change = 0.0
             for area in areas[:area_count]:
                 draw(scratch, area, child, blocks, background)
@@ -246,7 +233,41 @@ def _evolve(
 
 
 @njit(nogil=True, cache=True)
-def _step_size(progress: float) -> float:
+def breed(
+    child: np.ndarray,
+    index: int,
+    population: np.ndarray,
+    errors: np.ndarray,
+    step: float,
+    areas: np.ndarray,
+    rng: np.random.Generator,
+    target: np.ndarray,
+    blocks: tuple[np.ndarray, ...],
+    limits: tuple[float, float],
+    colors_from_target: bool,
+    mutated_genes: int,
+    crossover_rate: float,
+) -> int:
+    """Change `child`, a copy of individual `index`, by crossover or mutation.
+
+    Fills `areas` with the places this affects and returns the area count.
+    """
+    if len(population) > 1 and rng.random() < crossover_rate:
+        partner = _tournament(errors, rng)
+        if partner == index:
+            partner = (index + 1) % len(population)
+        _cross(child, population[partner], rng)
+        return _changed_areas(population[index], child, blocks, target, areas)
+    area_count = 0
+    for _ in range(mutated_genes):
+        area_count = _mutate(
+            child, step, blocks, limits, target, colors_from_target, areas, area_count, rng
+        )
+    return area_count
+
+
+@njit(nogil=True, cache=True)
+def step_size(progress: float) -> float:
     """Return the mutation size at a point in the run, from 0 to 1."""
     return FIRST_STEP * (LAST_STEP / FIRST_STEP) ** progress
 
@@ -263,6 +284,15 @@ def _tournament(errors: np.ndarray, rng: np.random.Generator) -> int:
 
 
 @njit(nogil=True, cache=True)
+def pick_winner_and_loser(errors: np.ndarray, rng: np.random.Generator) -> tuple[int, int]:
+    """Return a tournament winner and the weaker of two random individuals."""
+    winner = _tournament(errors, rng)
+    loser = rng.integers(0, len(errors))
+    other = rng.integers(0, len(errors))
+    return winner, other if errors[other] > errors[loser] else loser
+
+
+@njit(nogil=True, cache=True)
 def _spread_winner(
     population: np.ndarray,
     errors: np.ndarray,
@@ -272,11 +302,7 @@ def _spread_winner(
     rng: np.random.Generator,
 ) -> None:
     """Overwrite the weaker of two random individuals with a tournament winner, if better."""
-    winner = _tournament(errors, rng)
-    loser = rng.integers(0, len(errors))
-    other = rng.integers(0, len(errors))
-    if errors[other] > errors[loser]:
-        loser = other
+    winner, loser = pick_winner_and_loser(errors, rng)
     if errors[winner] < errors[loser]:
         # The two are often close relatives, so copying only their differences is faster.
         count = _changed_areas(population[loser], population[winner], blocks, canvases[0], areas)
@@ -358,6 +384,15 @@ def _move(genes: np.ndarray, source: int, destination: int) -> None:
 
 
 @njit(nogil=True, cache=True)
+def differs(gene: np.ndarray, other: np.ndarray) -> bool:
+    """Compare two genes value by value, because comparing arrays would allocate one."""
+    different = False
+    for value in range(len(gene)):
+        different |= gene[value] != other[value]
+    return different
+
+
+@njit(nogil=True, cache=True)
 def _changed_areas(
     before: np.ndarray,
     after: np.ndarray,
@@ -369,11 +404,7 @@ def _changed_areas(
     height, width = canvas.shape[:2]
     count = 0
     for index in range(len(before)):
-        # Written out because a whole-row comparison would allocate an array per gene.
-        changed = False
-        for value in range(before.shape[1]):
-            changed |= before[index, value] != after[index, value]
-        if changed:
+        if differs(before[index], after[index]):
             count = _add_area(areas, count, covered_area(before[index], blocks, width, height))
             count = _add_area(areas, count, covered_area(after[index], blocks, width, height))
     return count

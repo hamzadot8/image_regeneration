@@ -3,6 +3,9 @@
 from dataclasses import dataclass
 
 
+DEVICES = ("auto", "cpu", "gpu")
+
+
 class InputError(ValueError):
     """A file or setting the user can correct. The message is shown as is."""
 
@@ -22,6 +25,7 @@ class Settings:
     migration_interval: int = 1000  # generations
     mutated_genes: int = 1
     seed: int = 0
+    device: str = "auto"  # one of DEVICES; auto picks the faster one at each stage
 
     def __post_init__(self) -> None:
         """Raise InputError for a value that cannot give a picture."""
@@ -57,3 +61,5 @@ class Settings:
             )
         if self.seed < 0:
             raise InputError(f"Seed must be 0 or more, got {self.seed}.")
+        if self.device not in DEVICES:
+            raise InputError(f"Device must be {', '.join(DEVICES)}, got {self.device}.")

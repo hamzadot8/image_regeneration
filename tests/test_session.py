@@ -73,6 +73,7 @@ def update(generation: int, **changes: object) -> Update:
         "generations_per_second": 1.0,
         "island_genes": (),
         "genes": np.full((1, 9), generation, np.float32),
+        "device": "cpu",
         "finished": False,
         "error": None,
     }

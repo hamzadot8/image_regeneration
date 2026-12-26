@@ -12,12 +12,14 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 
-from image_regeneration.config import Settings
+from image_regeneration import gpu
+from image_regeneration.config import InputError, Settings
 from image_regeneration.engine import Island, IslandState
 from image_regeneration.images import shrink
 from image_regeneration.renderers import CpuRenderer
@@ -47,6 +49,7 @@ class Update:
     generations_per_second: float  # lately, or over the whole run at the end
     island_genes: tuple[np.ndarray | None, ...]  # each island's best
     genes: np.ndarray | None  # best of all, None if the run ended before there was one
+    device: str  # "cpu" or "gpu", whichever evolves the current stage
     finished: bool  # no more updates follow
     error: Exception | None  # what ended the run early, if anything
 
@@ -108,6 +111,10 @@ class Run:
         self._states = state.islands if state else [None] * settings.islands
         self._save = save
         self._batches = [1] * settings.islands
+        self._device = settings.device  # becomes "cpu" when the GPU cannot be used
+        self._device_in_use = "cpu"
+        self._gpu: gpu.GpuRenderer | None = None  # set while the GPU evolves all islands
+        self._chosen_until = 0  # generation at which to choose a device again
         self._threads: list[threading.Thread] = []
         self._scorer = CpuRenderer(shrink(renderer.target, SCORE_SIZE), renderer.blocks)
         self._elapsed = state.elapsed if state else 0.0  # before `start`
@@ -119,8 +126,8 @@ class Run:
         # Guards everything below and wakes threads when any of it changes.
         self._changed = threading.Condition()
         self._bests: list[_Best | None] = [None] * settings.islands
-        self._waiting = deque(range(settings.islands))  # islands that need a thread
-        self._arrived = 0  # islands that reached the goal
+        self._waiting: deque[list[int]] = deque()  # islands that need a thread
+        self._arrived = 0  # islands that reached the goal or the next choice of device
         self._goal = (
             state.goal if state else min(settings.migration_interval, settings.generations)
         )
@@ -135,12 +142,14 @@ class Run:
             self._started = now - self._elapsed
             if self._paused_at is not None:
                 self._paused_at = now
+        self._thread_count = min(
+            self._settings.islands, max(1, (os.process_cpu_count() or 1) - 1)
+        )
         workers = [
             threading.Thread(target=self._work, name=f"island-{number}")
-            for number in range(
-                min(self._settings.islands, max(1, (os.process_cpu_count() or 1) - 1))
-            )
+            for number in range(self._thread_count)
         ]
+        self._queue(list(range(self._settings.islands)))
         progress = threading.Thread(target=self._report, args=(workers,), name="progress")
         self._threads = [*workers, progress]
         if self._save:
@@ -191,7 +200,8 @@ class Run:
         """Advance whichever island is next, one batch at a time, until the run ends.
 
         Sharing threads this way keeps them all busy when there are more islands than
-        threads, and when some threads are on slower cores.
+        threads, and when some threads are on slower cores. The GPU needs one thread, which
+        advances all islands together.
         """
         try:
             while True:
@@ -201,61 +211,125 @@ class Run:
                     )
                     if self._ended:
                         return
-                    index = self._waiting.popleft()
-                self._advance(index)
-                self._hand_back(index)
+                    indexes = self._waiting.popleft()
+                self._advance(indexes)
+                self._hand_back(indexes)
         except Exception as error:
             self._end(error)
 
-    def _advance(self, index: int) -> None:
-        """Create an island, or evolve it for about BATCH_SECONDS."""
-        island = self._islands[index]
+    def _queue(self, indexes: list[int]) -> None:
+        """Ask for a thread: one for all islands on the GPU, one for each on the CPU."""
+        with self._changed:
+            self._waiting.extend([indexes] if self._gpu else [[index] for index in indexes])
+            self._changed.notify_all()
+
+    def _advance(self, indexes: list[int]) -> None:
+        """Create an island, or evolve one or all of them for about BATCH_SECONDS."""
+        first = indexes[0]
+        island = self._islands[first]
         if island is None:
-            self._islands[index] = Island(
+            if self._device == "gpu":
+                gpu.load_torch()  # raises before there is a first picture that would be saved
+            self._islands[first] = Island(
                 self._settings,
                 self._renderer,
-                self._rngs[index],
-                MUTATION_SCALES[index % len(MUTATION_SCALES)],
-                self._states[index],
+                self._rngs[first],
+                MUTATION_SCALES[first % len(MUTATION_SCALES)],
+                self._states[first],
             )
             return
         # Do not run on into the next stage, where a batch of this size would take much longer.
-        batch = min(self._batches[index], min(self._goal, island.stage_end) - island.generation)
+        stop = min(self._goal, self._chosen_until)
+        batch = min(self._batches[first], stop - island.generation)
         started = time.perf_counter()
-        island.evolve(batch)
+        if self._gpu:
+            try:
+                self._gpu.evolve(self._islands, batch)
+            except RuntimeError as error:
+                self._leave_gpu(error)
+                return
+            if island.generation == self._chosen_until < self._settings.generations:
+                # Enter the next stage now, so that a saved state never has the old errors.
+                with ThreadPoolExecutor(self._thread_count) as pool:
+                    list(pool.map(lambda island: island.evolve(0), self._islands))
+        else:
+            island.evolve(batch)
         elapsed = time.perf_counter() - started
-        self._batches[index] = min(
-            2 * self._batches[index], int(batch * BATCH_SECONDS / elapsed) + 1
+        self._batches[first] = min(
+            2 * self._batches[first], int(batch * BATCH_SECONDS / elapsed) + 1
         )
 
-    def _hand_back(self, index: int) -> None:
-        """Publish an island's best and queue it. The last one at the goal starts migration."""
-        island = self._islands[index]
-        best = _best_of(island)
+    def _hand_back(self, indexes: list[int]) -> None:
+        """Publish the best of the islands and queue them again, or wait for the others."""
+        bests = [_best_of(self._islands[index]) for index in indexes]
         with self._changed:
-            self._bests[index] = best
+            # All at once, because the GPU can only resume islands at the same generation.
+            for index, best in zip(indexes, bests):
+                self._bests[index] = best
             self._changed.notify_all()
-            if island.generation < self._goal:
-                self._waiting.append(index)
+            if bests[0].generation < min(self._goal, self._chosen_until):
+                self._queue(indexes)
                 return
-            self._arrived += 1
+            self._arrived += len(indexes)
             if self._arrived < len(self._islands):
                 return
-        if self._goal == self._settings.generations:
-            self._end()
-            return
-        # No other thread holds an island now, so this needs no lock.
-        _migrate(self._islands)
-        bests = [_best_of(island) for island in self._islands]
-        with self._changed:
-            # Together with the goal, so that a saved state is never halfway a migration.
-            self._bests = bests
             self._arrived = 0
-            self._goal = min(
-                self._goal + self._settings.migration_interval, self._settings.generations
-            )
-            self._waiting.extend(range(len(self._islands)))
-            self._changed.notify_all()
+        # No other thread holds an island now, so this needs no lock.
+        self._continue_together()
+
+    def _continue_together(self) -> None:
+        """Migrate at the goal, choose a device for a new stage, and queue all islands."""
+        generations = [island.generation for island in self._islands]
+        if min(generations) == self._goal:
+            if self._goal == self._settings.generations:
+                self._end()
+                return
+            _migrate(self._islands)
+            bests = [_best_of(island) for island in self._islands]
+            with self._changed:
+                # Together with the goal, so that a saved state is never halfway a migration.
+                self._bests = bests
+                self._goal = min(
+                    self._goal + self._settings.migration_interval, self._settings.generations
+                )
+        if min(generations) < max(generations):
+            # Saved on the CPU. The GPU needs equal generations, so they catch up there first.
+            self._chosen_until = max(generations)
+        elif generations[0] >= self._chosen_until:
+            self._chosen_until = self._islands[0].stage_end
+            self._batches = [1] * len(self._islands)
+            self._gpu = self._choose_gpu()
+            self._device_in_use = "gpu" if self._gpu else "cpu"
+        self._queue(list(range(len(self._islands))))
+
+    def _choose_gpu(self) -> gpu.GpuRenderer | None:
+        """Return a renderer if the GPU should evolve the coming stage, or None."""
+        if self._device == "cpu":
+            return None
+        try:
+            gpu.load_torch()
+            renderer = gpu.GpuRenderer(self._islands[0].renderer.target, self._renderer.blocks)
+            if self._device == "gpu" or gpu.is_faster(
+                renderer, self._islands, self._thread_count
+            ):
+                return renderer
+        except InputError as error:
+            if self._device == "gpu":
+                raise
+            self._device = "cpu"
+            logger.info("Using the CPU. %s", error)
+        except RuntimeError as error:
+            self._leave_gpu(error)
+        return None
+
+    def _leave_gpu(self, error: RuntimeError) -> None:
+        """Continue on the CPU after running out of GPU memory. Raise any other error."""
+        if not gpu.out_of_memory(error):
+            raise error
+        logger.warning("Out of GPU memory, continuing on the CPU")
+        self._gpu = None
+        self._device = self._device_in_use = "cpu"
+        gpu.release_memory(error)
 
     def _report(self, workers: list[threading.Thread]) -> None:
         """Send updates while the run lasts, and a last one when every island thread is done."""
@@ -270,6 +344,8 @@ class Run:
                 )
         for worker in workers:
             worker.join()
+        self._gpu = None
+        gpu.release_memory(self._error)
         self._send_update(finished=True)
 
     def _send_update(self, finished: bool = False) -> int:
@@ -310,6 +386,7 @@ class Run:
                 generations_per_second=self._speed,
                 island_genes=tuple(best and best.genes for best in bests),
                 genes=best and best.genes,
+                device=self._device_in_use,
                 finished=finished,
                 error=self._error,
             )
@@ -373,11 +450,12 @@ class Run:
 
 def _best_of(island: Island) -> _Best:
     """Return the best of an island and a copy of its state, as the island keeps changing."""
+    target = island.renderer.target
     return _Best(
         island.best.copy(),
-        island.errors.min() / island.canvases[0].size,
+        island.errors.min() / target.size,
         island.generation,
-        max(island.canvases.shape[1:3]),
+        max(target.shape[:2]),
         island.state(),
     )
 
@@ -403,13 +481,13 @@ def _migrate(islands: list[Island]) -> None:
     for island in islands:
         best = island.errors.argmin()
         # Copies, because with a population of 1 the best is also the one to be replaced.
-        migrants.append(
-            (island.population[best].copy(), island.errors[best], island.canvases[best].copy())
-        )
+        canvas = None if island.canvases is None else island.canvases[best].copy()
+        migrants.append((island.population[best].copy(), island.errors[best], canvas))
     for index, island in enumerate(islands):
         genes, error, canvas = migrants[index - 1]
         weakest = island.errors.argmax()
         if error < island.errors[weakest]:
             island.population[weakest] = genes
             island.errors[weakest] = error
-            island.canvases[weakest] = canvas
+            if canvas is not None:
+                island.canvases[weakest] = canvas

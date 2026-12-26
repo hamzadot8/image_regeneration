@@ -9,13 +9,14 @@ import argparse
 import logging
 import math
 import sys
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
 import numpy as np
 
 from image_regeneration import checkpoint
-from image_regeneration.config import InputError, Settings
+from image_regeneration.config import DEVICES, InputError, Settings
 from image_regeneration.export import check_output, save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
 from image_regeneration.islands import Run
@@ -40,6 +41,13 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         type=int,
         default=argparse.SUPPRESS,
         help="longest side of the saved picture in pixels (default: the size of the final stage)",
+    )
+    parser.add_argument(
+        "--device",
+        choices=DEVICES,
+        default=argparse.SUPPRESS,
+        help="where to evolve; auto picks the faster one at each size (default: auto, or what a "
+        "resumed run used)",
     )
     parser.add_argument(
         "--resume",
@@ -192,6 +200,8 @@ def _run(args: argparse.Namespace) -> int:
     settings, renderer, target_path, block_files, state = (
         checkpoint.load() if resume else (*_load_inputs(args), None)
     )
+    if "device" in args:
+        settings = replace(settings, device=args.device)
     output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
