@@ -227,13 +227,13 @@ def main(argv: list[str] | None = None) -> int:
     """Open the window or run the command line, and return the exit code."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     argv = sys.argv[1:] if argv is None else argv
-    if not argv:
-        # Imported here so that the command line works without Tk.
-        from image_regeneration.ui import Window
-
-        Window().run()
-        return 0
     try:
+        if not argv:
+            # Imported here so that the command line works without Tk.
+            from image_regeneration.ui import Window
+
+            Window().run()
+            return 0
         return _run(_parse_args(argv))
     except InputError as error:
         logger.error("Error: %s", error)

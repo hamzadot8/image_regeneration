@@ -1,6 +1,8 @@
 """Tests for the state behind the window: updates, pictures, errors, export and closing."""
 
+import os
 import queue
+import subprocess
 import threading
 import time
 import tkinter as tk
@@ -109,7 +111,7 @@ def test_pictures_skip_to_the_newest_update(open_session: Callable[..., Session]
         assert may_draw.wait(10)
         return np.zeros((1, height, width, 3), np.float32)
 
-    session._renderer = SimpleNamespace(render=render)
+    session._next_renderer = SimpleNamespace(render=render, target=np.empty((400, 640, 3)))
     session._run = SimpleNamespace(updates=queue.Queue(), stop=lambda: None)
     session.phase = Phase.PREPARING
     session._run.updates.put(update(0))
@@ -120,6 +122,7 @@ def test_pictures_skip_to_the_newest_update(open_session: Callable[..., Session]
         if generation != 2:  # this one waits for the next
             session.poll()
     assert session.phase is Phase.RUNNING and session.update.generation == 5
+    assert session.message == "Evolving, step 1 of 3"
     may_draw.set()
     wait(session, lambda: len(drawn) == 2 and not session._jobs)
     assert drawn == [0, 5]
@@ -169,6 +172,119 @@ def test_stop_before_the_run_has_begun(open_session: Callable[..., Session]) -> 
     session.stop()
     wait(session, ready(session))
     assert session.message == "Stopped before the first picture" and session.can_start
+
+
+@pytest.mark.parametrize("cause", ["stop at once", "stop while preparing", "error"])
+def test_a_start_without_a_picture_keeps_the_earlier_one(
+    open_session: Callable[..., Session], monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    session = open_session()
+    session.start()
+    wait(session, ready(session))
+    picture, genes = session.best_picture, session.update.genes
+
+    entered, leave = threading.Event(), threading.Event()
+
+    def fail(island: Island, *_: object) -> None:
+        entered.set()
+        leave.wait(10)
+        raise MemoryError
+
+    monkeypatch.setattr(islands.Island, "__init__", fail)
+    session.start()
+    if cause == "stop while preparing":
+        wait(session, entered.is_set)
+    if cause != "error":
+        session.stop()
+    leave.set()
+    wait(session, ready(session))
+    assert session.can_export and session.finished
+    assert session.best_picture is picture and session.update.genes is genes
+
+
+def test_the_shown_target_evolves_even_if_its_file_changes(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session()
+    target = tmp_path / "target.png"
+    Image.new("RGB", (30, 20), "red").save(target)
+    session.choose_target(target)
+    wait(session, ready(session))
+    Image.new("RGB", (20, 40), "blue").save(target)
+    session.start()
+    wait(session, ready(session))
+    assert session._renderer.target.shape == (20, 30, 3)
+    assert session._renderer.background.tolist() == [1, 0, 0]
+
+
+def test_a_picture_that_cannot_be_drawn_stops_nothing(
+    open_session: Callable[..., Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session = open_session(ENDLESS)
+    tries = []
+
+    def fail(picture: np.ndarray, size: tuple[int, int]) -> None:
+        tries.append(size)
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(session, "_save", fail)
+    session.view = (60, 60)
+    wait(session, lambda: session.failed)
+    session.start()
+    wait(session, lambda: session.phase is Phase.RUNNING and session.failed)
+    generation = session.update.generation
+    wait(session, lambda: session.update.generation > generation)
+    assert session.phase is Phase.RUNNING and "No space left" in session.message
+    for _ in range(100):
+        session.poll()
+        time.sleep(0.005)
+    assert tries == [(60, 40)] * 2  # once more for the new run
+
+
+def slow_svg(folder: Path) -> Path:
+    """Return a drawing that takes resvg several seconds."""
+    path = folder / "slow.svg"
+    shape = '<path d="M100 100 L900 200 L500 900Z" opacity="0.5"/>'
+    path.write_text(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">{shape * 600}</svg>'
+    )
+    return path
+
+
+def children() -> str:
+    """Return the processes that this one has started and that still exist."""
+    return subprocess.run(
+        ["pgrep", "-P", str(os.getpid())], capture_output=True, text=True, check=False
+    ).stdout
+
+
+def test_a_slow_drawing_blocks_nothing_and_can_be_stopped(
+    open_session: Callable[..., Session], tmp_path: Path
+) -> None:
+    session = open_session()
+    slow = slow_svg(tmp_path)
+    session.choose_target(slow)
+    longest, last = 0.0, time.perf_counter()
+    ends = last + 1
+    while last < ends:
+        session.poll()
+        time.sleep(0.005)
+        now = time.perf_counter()
+        longest, last = max(longest, now - last), now
+    assert longest < 0.5
+    assert session.phase is Phase.LOADING and children()
+
+    session.stop()
+    wait(session, ready(session))
+    assert time.perf_counter() - last < 0.5 and not children()
+    assert session.message == "Stopped" and session.target.name == "landscape.svg"
+    assert session.can_start
+
+    session.choose_blocks([slow])
+    time.sleep(0.2)
+    started = time.perf_counter()
+    session.close()
+    assert time.perf_counter() - started < 0.5 and not children()
 
 
 def test_bad_files_are_explained_and_change_nothing(
@@ -252,6 +368,14 @@ def test_window_closes_during_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
 
     window.root.after(0, step)
     window.run()
+
+
+def test_an_old_tk_is_explained(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(tk, "TkVersion", 8.6)
+    assert main([]) == 1
+    assert "needs Tk 9, but this Python has Tk 8.6" in caplog.text
 
 
 def test_no_arguments_open_the_window(monkeypatch: pytest.MonkeyPatch) -> None:

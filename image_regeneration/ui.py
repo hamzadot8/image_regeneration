@@ -3,9 +3,10 @@
 import signal
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Literal
 
+from image_regeneration.config import InputError
 from image_regeneration.session import Phase, Picture, Session, readouts
 
 POLL_MS = 50
@@ -20,7 +21,11 @@ class Window:
     """Pickers and controls on the left, target and best picture with their progress right."""
 
     def __init__(self) -> None:
-        """Build the window around a new session."""
+        """Build the window around a new session. Raise InputError if Tk is too old."""
+        if tk.TkVersion < 9:
+            raise InputError(
+                f"The window needs Tk 9, but this Python has Tk {tk.TkVersion}. Use uv run."
+            )
         self.session = Session()
         self._listed: list[Path] | None = None  # blocks that the list shows
         self.root = tk.Tk()
@@ -30,6 +35,7 @@ class Window:
         self.root.columnconfigure(1, weight=1)
         self.root.rowconfigure(0, weight=1)
         self._add_styles()
+        self._add_menus()
 
         sidebar = ttk.Frame(self.root, padding=GAP, width=SIDEBAR_WIDTH)
         sidebar.grid(row=0, column=0, sticky="nsew")
@@ -70,6 +76,26 @@ class Window:
         )
         # Without the space for an arrow that opens a row.
         style.layout("Blocks.Treeview.Item", [("Treeitem.text", {"sticky": "nsew"})])
+
+    def _add_menus(self) -> None:
+        """Replace the menus that Tk makes for its own developers."""
+        bar = tk.Menu(self.root)
+        # Tk adds the usual items, such as Quit and Minimize, to the menus with these two names.
+        app = tk.Menu(bar, name="apple")
+        app.add_command(label="About Image Regeneration", command=self._show_about)
+        bar.add_cascade(menu=app)
+        file = tk.Menu(bar, tearoff=False)
+        file.add_command(label="Close", accelerator="Command-W", command=self.close)
+        bar.add_cascade(label="File", menu=file)
+        bar.add_cascade(label="Window", menu=tk.Menu(bar, name="window"))
+        self.root.configure(menu=bar)
+
+    def _show_about(self) -> None:
+        messagebox.showinfo(
+            message="Image Regeneration",
+            detail="Rebuilds a picture out of smaller images.",
+            parent=self.root,
+        )
 
     def _add_controls(self, sidebar: ttk.Frame) -> None:
         sidebar.columnconfigure((0, 1), weight=1, uniform="half")
@@ -117,7 +143,7 @@ class Window:
         )
         self.message = ttk.Label(main, compound="left")
         self.message.grid(row=1, column=0, columnspan=2, sticky="w", pady=(GAP, 6))
-        self.bar = ttk.Progressbar(main, maximum=self.session.settings.generations)
+        self.bar = ttk.Progressbar(main)
         self.bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         row = ttk.Frame(main)
         row.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(12, 0))
@@ -189,9 +215,9 @@ class Window:
         self.message.configure(wraplength=2 * event.width - GAP)
 
     def _poll(self) -> None:
+        self.root.after(POLL_MS, self._poll)  # first, so that no error can end the polling
         if self.session.poll():
             self._refresh()
-        self.root.after(POLL_MS, self._poll)
 
     def _refresh(self) -> None:
         """Show the current state of the session."""
@@ -210,15 +236,17 @@ class Window:
             default="active" if session.can_start and not session.can_export else "normal"
         )
         self.export.configure(default="active" if session.can_export else "normal")
-        self.target.configure(text=session.target.name if session.target else "None")
+        self.target.configure(text=session.target.name if session.target else "")
         if self._listed is not session.blocks:
             self._listed = session.blocks
             self.blocks.delete(*self.blocks.get_children())
             for path in session.blocks:
                 self.blocks.insert("", "end", text=path.stem)
 
-        preparing = session.phase is Phase.PREPARING
-        hint = "Preparing…" if preparing else "Press Start to rebuild the target out of the blocks"
+        if session.phase is Phase.PREPARING:
+            hint = "Preparing…"
+        else:
+            hint = "Press Start to rebuild the target out of the blocks"
         self.target_view.show(session.target_picture, session.picture_size, "")
         self.best_view.title.configure(
             text="Finished picture" if session.finished else "Best so far"
@@ -228,14 +256,17 @@ class Window:
         self.message.configure(
             text=session.message, image=self.caution if session.failed else ""
         )
-        if preparing and str(self.bar["mode"]) == "determinate":
-            self.bar.configure(mode="indeterminate")
-            self.bar.start()
-        elif not preparing:
+        if session.phase not in (Phase.LOADING, Phase.PREPARING):
             self.bar.stop()
             self.bar.configure(
-                mode="determinate", value=session.update.generation if session.update else 0
+                mode="determinate",
+                maximum=session.settings.generations,
+                value=session.update.generation if session.update else 0,
             )
+        elif str(self.bar["mode"]) == "determinate":
+            # The moving part goes from one end to the other in `maximum` small steps.
+            self.bar.configure(mode="indeterminate", maximum=100)
+            self.bar.start()
         for name, value in readouts(session.update, session.settings.generations).items():
             self.values[name].configure(text=value)
 
@@ -283,5 +314,5 @@ class PictureView(ttk.Frame):
                 cnf={"source": picture.path, "as": "file", "width": width, "height": height},
                 master=self,
             )
-            picture.path.unlink()
+            picture.path.unlink(missing_ok=True)
         self._canvas.itemconfigure(self._item, image=self._image or "")
