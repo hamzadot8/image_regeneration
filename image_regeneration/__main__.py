@@ -135,7 +135,7 @@ def _run(args: argparse.Namespace) -> None:
     renderer = CpuRenderer(
         load_target(args.target, settings.resolution), load_blocks(args.blocks)
     )
-    output_size = getattr(args, "output_size", max(renderer.target.shape))
+    output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
     _check_output(args)

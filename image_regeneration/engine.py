@@ -35,6 +35,7 @@ REPLACE_RATE = 0.06
 SWAP_RATE = 0.03
 TOURNAMENT_SIZE = 3
 MIN_OPACITY = 0.05
+MAX_AREAS = 64
 
 
 class Island:
@@ -288,7 +289,8 @@ def _changed_areas(
 def _add_area(areas: np.ndarray, count: int, area: tuple[int, int, int, int]) -> int:
     """Add an area to the first `count` and return the new count.
 
-    Overlapping areas are merged into one, so that no pixel is scored twice.
+    Overlapping areas are merged into one, so that no pixel is scored twice. Areas
+    past MAX_AREAS are merged too, because each one costs a pass over every gene.
     """
     left, top, right, bottom = area
     if left >= right or top >= bottom:
@@ -296,7 +298,8 @@ def _add_area(areas: np.ndarray, count: int, area: tuple[int, int, int, int]) ->
     index = 0
     while index < count:
         other = areas[index]
-        if left < other[2] and other[0] < right and top < other[3] and other[1] < bottom:
+        overlaps = left < other[2] and other[0] < right and top < other[3] and other[1] < bottom
+        if overlaps or count == MAX_AREAS:
             left, top = min(left, other[0]), min(top, other[1])
             right, bottom = max(right, other[2]), max(bottom, other[3])
             count -= 1

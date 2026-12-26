@@ -248,3 +248,17 @@ def test_command_logs_climbing_similarity(
     assert scores[-1] > scores[0]
     with Image.open(tmp_path / "a.png") as picture:
         assert max(picture.size) == 500
+
+
+def test_many_changed_areas_are_merged_without_overlap() -> None:
+    areas = np.empty((1000, 4), np.int64)
+    corners = np.random.default_rng(0).integers(0, 1000, (500, 2))
+    count = 0
+    for left, top in corners:
+        count = engine._add_area(areas, count, (left, top, left + 3, top + 3))
+    covered = np.zeros((1003, 1003), int)
+    for left, top, right, bottom in areas[:count]:
+        covered[top:bottom, left:right] += 1
+    assert count <= engine.MAX_AREAS
+    assert covered.max() == 1
+    assert all(covered[top : top + 3, left : left + 3].all() for left, top in corners)

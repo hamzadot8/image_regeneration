@@ -9,8 +9,6 @@ from numba import njit
 
 from image_regeneration.config import Settings
 
-# Numba caches compiled code per source file and does not notice changes in the files it
-# imports, so delete __pycache__ after changing these or compiled code in renderers.py.
 BLOCK = 0  # index of the block image
 X = 1  # block center, fraction of the canvas width
 Y = 2  # block center, fraction of the canvas height
