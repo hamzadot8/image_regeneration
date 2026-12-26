@@ -1,6 +1,7 @@
 """Tests for the memory estimate and its warnings."""
 
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ def test_the_defaults_fit_an_8_gb_mac(monkeypatch: pytest.MonkeyPatch) -> None:
     assert memory.check(Settings(), 2048, 2048, 5) is None
     # Even with almost nothing left they start.
     set_memory(monkeypatch, 8, 0.1)
-    assert "102 MB available" in memory.check(Settings(), 2048, 2048, 5)
+    assert "only 102 MB is available" in memory.check(Settings(), 2048, 2048, 5)
 
 
 def test_the_estimate_covers_what_a_run_keeps() -> None:
@@ -70,13 +71,67 @@ def test_heavy_and_refused_settings_name_what_to_lower(
     set_memory(monkeypatch, 2.1 * needed, 1.1 * needed)
     assert memory.check(*run) is None
     set_memory(monkeypatch, 2.1 * needed, 0.9 * needed)  # other apps use the rest
-    assert advice in memory.check(*run)
-    set_memory(monkeypatch, 1.9 * needed, 1.9 * needed)  # more than half
-    assert advice in memory.check(*run)
+    assert f"close other apps or {advice}" in memory.check(*run)
+    set_memory(monkeypatch, 1.9 * needed, 1.9 * needed)
+    warning = memory.check(*run)
+    assert "more than half" in warning and advice in warning
+    assert "close other apps" not in warning  # that would not help
     set_memory(monkeypatch, 1.3 * needed, 1.3 * needed)
     with pytest.raises(InputError, match="too much for a Mac") as refusal:
         memory.check(*run)
     assert advice in str(refusal.value)
+
+
+def test_the_export_counts_when_it_is_larger_than_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = Settings(), 640, 640, 5
+    at_run_size = memory.estimate(*run)
+    assert memory.estimate(*run, 300) == memory.estimate(*run, 640) == at_run_size
+    large = memory.estimate(*run, 4096)
+    # The picture and two copies, all as floats.
+    assert large.pictures - at_run_size.pictures > 0.95 * 3 * 4096 * 4096 * 3 * 4
+    set_memory(monkeypatch, 8, 0.7)
+    assert memory.check(*run) is None
+    assert "lower the output size (now 4096)" in memory.check(*run, 4096)
+
+
+def test_a_resumed_run_gets_advice_it_can_follow(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = Settings(population=200), 640, 640, 5
+    needed = sum(memory.estimate(*run)) / GB
+    with_export = sum(memory.estimate(*run, 4096)) / GB
+    new_run = "start a new run with lower settings"
+    # Only the export is too much.
+    set_memory(monkeypatch, 64, (needed + with_export) / 2)
+    assert "close other apps or lower the output size" in memory.check(*run, 4096, resumed=True)
+    # The run is too much with any export.
+    for output_size in (None, 4096):
+        set_memory(monkeypatch, 64, needed / 2)
+        advice = memory.check(*run, output_size, resumed=True)
+        assert f"To avoid that, close other apps or {new_run}." in advice
+        set_memory(monkeypatch, 1.9 * needed, 64)
+        assert f"To avoid that, {new_run}." in memory.check(*run, output_size, resumed=True)
+        set_memory(monkeypatch, 1.2 * needed, 64)
+        with pytest.raises(InputError, match=f"To start it, {new_run}"):
+            memory.check(*run, output_size, resumed=True)
+
+
+def test_blocks_of_a_resumed_run_are_not_counted_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    run = Settings(), 640, 640, 200
+    needs = memory.estimate(*run)
+    set_memory(monkeypatch, 64, (sum(needs) - needs.blocks / 2) / GB)
+    assert "close other apps" in memory.check(*run)
+    assert memory.check(*run, resumed=True) is None
+
+
+def test_settings_at_their_minimum_are_not_advised(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_memory(monkeypatch, 8, 0.05)
+    least = Settings(resolution=16, block_count=1, islands=1, population=1, max_block_fraction=1)
+    warning = memory.check(least, 640, 640, 1)
+    assert warning.endswith("To avoid that, close other apps.")
+    # Everything but the islands is at its minimum, or does not matter for a tiny target.
+    islands = replace(least, islands=2, resolution=4096)
+    assert "or lower the islands setting (now 2)." in memory.check(islands, 16, 16, 1)
 
 
 def test_this_mac_reports_its_memory(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -111,8 +166,18 @@ def test_command_line_warns_and_refuses_new_and_resumed_runs(
         caplog.clear()
         output.unlink()
         assert main(argv) == 0
-        assert caplog.messages[1].startswith("Warning: This run needs about ")
+        assert caplog.messages[1].startswith("Warning: This run is about to take ")
         assert output.exists()
+        assert ("start a new run" in caplog.text) == (argv is resumed)
+
+        # Enough for the run, but not for a large picture of it.
+        set_memory(monkeypatch, 64, 0.5)
+        caplog.clear()
+        assert main([*argv, "--output-size", "4096"]) == 0
+        assert "or lower the output size (now 4096)" in caplog.text
+        caplog.clear()
+        assert main([*argv, "--output-size", "5000"]) == 1
+        assert caplog.messages == ["Error: Output size must be from 1 to 4096 px, got 5000."]
 
         set_memory(monkeypatch, 0.1, 0.1)
         caplog.clear()

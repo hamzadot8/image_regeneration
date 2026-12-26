@@ -41,22 +41,31 @@ def readable(size: float) -> str:
     return f"{size / 2**30:.1f} GB" if size >= 2**30 else f"{size / 2**20:.0f} MB"
 
 
-def estimate(settings: Settings, width: int, height: int, block_images: int) -> Estimate:
+def estimate(
+    settings: Settings,
+    width: int,
+    height: int,
+    block_images: int,
+    output_size: int | None = None,
+) -> Estimate:
     """Return the peak memory of a run on a target of this size, without loading anything.
 
-    A target larger than the resolution counts as shrunk to it.
+    A target larger than the resolution counts as shrunk to it. `output_size` is the longest
+    side of the PNG saved at the end, the size of the final stage by default.
     """
     longest = max(width, height)
 
     def picture(size: int) -> float:
-        return 3 * FLOAT * width * height * min(1, size / longest) ** 2
+        return 3 * FLOAT * width * height * (size / longest) ** 2
 
     final = min(longest, settings.resolution)
     smaller = [size for size, _ in smaller_stages(settings, final)]
     individuals = settings.islands * settings.population
-    # Each island also has a scratch canvas or a migrant. The rest is the target and what
-    # saving a checkpoint or PNG takes.
-    pictures = (individuals + settings.islands + 4) * picture(final)
+    # Each island also has a scratch canvas or a migrant. The last one is the target.
+    pictures = (individuals + settings.islands + 1) * picture(final)
+    # Saving happens while the canvases are still there. A PNG takes the picture, two scaled
+    # copies and two of one byte per value, one of them padded. A checkpoint takes less.
+    pictures += (3 + 1 / 4 + 1 / 3) * picture(max(final, output_size or 0))
     pictures += 4 * picture(min(final, SCORE_SIZE))  # scoring for updates
     pictures += settings.islands * sum(map(picture, smaller))  # targets
     if smaller:
@@ -90,49 +99,84 @@ def estimate(settings: Settings, width: int, height: int, block_images: int) -> 
     )
 
 
-def check(settings: Settings, width: int, height: int, block_images: int) -> str | None:
+def check(
+    settings: Settings,
+    width: int,
+    height: int,
+    block_images: int,
+    output_size: int | None = None,
+    resumed: bool = False,
+) -> str | None:
     """Return a warning if a run is heavy for this Mac. Raise InputError if it cannot fit.
 
-    Takes the same arguments as `estimate`.
+    Takes the same arguments as `estimate`. A resumed run cannot change its settings, and its
+    block images are in memory already.
     """
-    needed = sum(estimate(settings, width, height, block_images))
+    needs = estimate(settings, width, height, block_images, output_size)
+    needed, loaded = sum(needs), needs.blocks if resumed else 0
     total, available = total_memory(), available_memory()
-    if needed <= min(HEAVY * total, available):
-        return None
-    advice = _advice(settings, width, height, block_images)
+
+    def remedy(limit: float) -> list[str]:
+        if not resumed:
+            return _advice(settings, width, height, block_images, output_size)
+        if sum(estimate(settings, width, height, block_images)) <= limit:
+            return [f"lower the output size (now {output_size})"]
+        return ["start a new run with lower settings"]
+
     if needed > MOST * total:
         raise InputError(
             f"This run needs about {readable(needed)} of memory, too much for a Mac with "
-            f"{readable(total)}. To start it, {advice}."
+            f"{readable(total)}.{_to('start it', remedy(MOST * total))}"
         )
-    return (
-        f"This run needs about {readable(needed)} of memory. This Mac has {readable(total)}, "
-        f"with {readable(available)} available now, so it may become slow. "
-        f"To avoid that, {advice} or close other apps."
-    )
+    if needed > HEAVY * total:
+        return (
+            f"This run needs about {readable(needed)} of memory, more than half of this Mac's "
+            f"{readable(total)}, so other apps may become slow."
+            f"{_to('avoid that', remedy(HEAVY * total))}"
+        )
+    if needed - loaded > available:
+        return (
+            f"This run is about to take {readable(needed - loaded)} of memory, but only "
+            f"{readable(available)} is available now, so this Mac may become slow."
+            f"{_to('avoid that', ['close other apps', *remedy(available + loaded)])}"
+        )
+    return None
 
 
-def _advice(settings: Settings, width: int, height: int, block_images: int) -> str:
-    """Say which one setting to lower. It is the one that saves most, down to its default.
+def _to(purpose: str, remedies: list[str]) -> str:
+    return f" To {purpose}, {' or '.join(remedies)}." if remedies else ""
 
-    A setting that is already near or below its default counts as halved.
+
+def _advice(
+    settings: Settings, width: int, height: int, block_images: int, output_size: int | None
+) -> list[str]:
+    """Say which one setting to lower, or nothing if none would help.
+
+    It is the one that saves most, down to its default. A setting that is already near or
+    below its default counts as halved.
     """
     # Limits that could make a lower value invalid. They hardly affect memory.
     settings = replace(settings, min_block_px=1, max_block_fraction=1, mutated_genes=1)
     needs = {
-        f"use fewer block images (now {block_images})": sum(
-            estimate(settings, width, height, max(1, block_images // 2))
-        )
+        f"use fewer block images (now {block_images})": estimate(
+            settings, width, height, max(1, block_images // 2), output_size
+        ),
+        f"lower the output size (now {output_size})": estimate(
+            settings, width, height, block_images
+        ),
     }
     for name in ("resolution", "population", "islands", "block_count"):
         value = getattr(settings, name)
         lower = max(1, min(getattr(Settings, name), value // 2))
         if name == "resolution":
             lower = max(16, lower)  # the smallest allowed
-        needs[f"lower the {name.replace('_', ' ')} setting (now {value})"] = sum(
-            estimate(replace(settings, **{name: lower}), width, height, block_images)
+        needs[f"lower the {name.replace('_', ' ')} setting (now {value})"] = estimate(
+            replace(settings, **{name: lower}), width, height, block_images, output_size
         )
-    return min(needs, key=needs.get)
+    advice = min(needs, key=lambda change: sum(needs[change]))
+    # Settings at their minimum save nothing.
+    saves = sum(needs[advice]) < sum(estimate(settings, width, height, block_images, output_size))
+    return [advice] if saves else []
 
 
 def total_memory() -> int:
