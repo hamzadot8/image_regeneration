@@ -16,9 +16,12 @@ class Settings:
     min_block_px: float = 3.0
     max_block_fraction: float = 0.12
     colors_from_target: bool = True
-    population: int = 4
+    islands: int = 6
+    population: int = 4  # of each island
     generations: int = 160_000
+    migration_interval: int = 1000  # generations
     mutated_genes: int = 1
+    mutation_scale: float = 1.0  # multiplies the size of every mutation
     seed: int = 0
 
     def __post_init__(self) -> None:
@@ -38,14 +41,24 @@ class Settings:
                 f"Smallest block size must be from 1 px to the largest block size "
                 f"({largest_px:g} px), got {self.min_block_px:g} px."
             )
+        if not 1 <= self.islands <= 100:
+            raise InputError(f"Islands must be from 1 to 100, got {self.islands}.")
         if not 1 <= self.population <= 1000:
             raise InputError(f"Population must be from 1 to 1000, got {self.population}.")
         if self.generations < 1:
             raise InputError(f"Generations must be 1 or more, got {self.generations}.")
+        if self.migration_interval < 1:
+            raise InputError(
+                f"Migration interval must be 1 generation or more, got {self.migration_interval}."
+            )
         if not 1 <= self.mutated_genes <= self.block_count:
             raise InputError(
                 f"Mutated genes per child must be from 1 to the block count "
                 f"({self.block_count}), got {self.mutated_genes}."
+            )
+        if not 0 < self.mutation_scale <= 10:
+            raise InputError(
+                f"Mutation scale must be above 0 and at most 10, got {self.mutation_scale}."
             )
         if self.seed < 0:
             raise InputError(f"Seed must be 0 or more, got {self.seed}.")

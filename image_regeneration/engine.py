@@ -87,6 +87,11 @@ class Island:
             (stage for stage in self._stages if self.generation < stage[1]), self._stages[-1]
         )
 
+    @property
+    def stage_end(self) -> int:
+        """The generation at which the current stage ends."""
+        return self._stage()[1]
+
     def _score_everyone(self) -> None:
         """Redraw and score the whole population at the current stage's size."""
         target = self.renderer.target
@@ -124,6 +129,7 @@ class Island:
                 self.settings.mutated_genes,
                 # At full size a crossover child costs almost a full redraw.
                 0.0 if self.renderer is self._stages[-1][0] else CROSSOVER_RATE,
+                self.settings.mutation_scale,
                 self.generation,
                 stage_stop,
                 self.settings.generations,
@@ -148,6 +154,7 @@ def _evolve(
     colors_from_target: bool,
     mutated_genes: int,
     crossover_rate: float,
+    mutation_scale: float,
     start: int,
     stop: int,
     generations: int,
@@ -159,7 +166,7 @@ def _evolve(
     # A changed gene adds at most two areas: where it was and where it is now.
     areas = np.empty((2 * len(child), 4), np.int64)
     for generation in range(start, stop):
-        step = _step_size(generation / generations)
+        step = mutation_scale * _step_size(generation / generations)
         _spread_winner(population, errors, canvases, blocks, areas, rng)
         for index in range(len(population)):
             parent = population[index]

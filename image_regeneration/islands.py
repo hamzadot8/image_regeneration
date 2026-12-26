@@ -1,0 +1,294 @@
+"""Evolve several islands at once and share their best individuals.
+
+A `Run` is controlled from any thread and reports through a bounded queue, so the command
+line and a window can both drive it. The picture for a seed does not depend on thread
+timing: islands only affect each other when all of them have reached the same generation.
+"""
+
+import os
+import queue
+import threading
+import time
+from collections import deque
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
+from typing import NamedTuple
+
+import numpy as np
+
+from image_regeneration.config import Settings
+from image_regeneration.engine import Island
+from image_regeneration.images import shrink
+from image_regeneration.renderers import CpuRenderer
+
+# Mutation size of each island, repeating when there are more. The first keeps the default.
+MUTATION_SCALES = (1.0, 0.7, 1.3, 0.8, 1.2, 0.9)
+BATCH_SECONDS = 0.1  # compiled code cannot be interrupted, so this bounds pause and stop
+STOP_SECONDS = 0.8
+UPDATE_SECONDS = 0.5
+SCORE_SIZE = 640  # keeps updates quick when the target is larger
+MAX_UPDATES = 10
+
+
+@dataclass(frozen=True)
+class Update:
+    """The state of a run. Gene arrays are never changed after they are published."""
+
+    generation: int  # average over the islands
+    size: int  # longest side in pixels that every island has reached, 0 before the first
+    similarity: float  # of `genes`, measured at the same size in every stage
+    elapsed: float  # seconds, without pauses
+    generations_per_second: float  # lately, or over the whole run at the end
+    island_genes: tuple[np.ndarray | None, ...]  # each island's best
+    genes: np.ndarray | None  # best of all, None if the run ended before there was one
+    finished: bool  # no more updates follow
+    error: Exception | None  # what ended the run early, if anything
+
+
+class _Best(NamedTuple):
+    """The best individual of an island when it last finished a batch."""
+
+    genes: np.ndarray
+    error: float  # mean square, because islands can be at different canvas sizes
+    generation: int
+    size: int  # longest side of the canvas
+
+
+class Run:
+    """All islands of one run, on threads that leave at least one CPU core free."""
+
+    def __init__(self, settings: Settings, renderer: CpuRenderer) -> None:
+        """Prepare a run. Nothing is computed before `start`."""
+        self.updates: queue.Queue[Update] = queue.Queue(MAX_UPDATES)
+        self._settings = settings
+        self._renderer = renderer
+        self._rngs = np.random.default_rng(settings.seed).spawn(settings.islands)
+        self._islands: list[Island | None] = [None] * settings.islands
+        self._batches = [1] * settings.islands
+        self._threads: list[threading.Thread] = []
+        self._scorer = CpuRenderer(shrink(renderer.target, SCORE_SIZE), renderer.blocks)
+        self._started = 0.0
+        self._similarity = 0.0
+        self._speed = 0.0
+        self._speed_since = (0, 0.0)  # generation and elapsed seconds
+
+        # Guards everything below and wakes threads when any of it changes.
+        self._changed = threading.Condition()
+        self._bests: list[_Best | None] = [None] * settings.islands
+        self._waiting = deque(range(settings.islands))  # islands that need a thread
+        self._arrived = 0  # islands that reached the goal
+        self._goal = min(settings.migration_interval, settings.generations)
+        self._paused_at: float | None = None
+        self._ended = False
+        self._error: Exception | None = None
+
+    def start(self) -> None:
+        """Start evolving in the background."""
+        self._started = time.perf_counter()
+        workers = [
+            threading.Thread(target=self._work, name=f"island-{number}")
+            for number in range(
+                min(self._settings.islands, max(1, (os.process_cpu_count() or 1) - 1))
+            )
+        ]
+        self._threads = [
+            *workers,
+            threading.Thread(target=self._report, args=(workers,), name="progress"),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def pause(self) -> None:
+        """Let every island finish its current batch, then wait without using the CPU."""
+        with self._changed:
+            if self._paused_at is None:
+                self._paused_at = time.perf_counter()
+
+    def resume(self) -> None:
+        """Continue after a pause."""
+        with self._changed:
+            if self._paused_at is not None:
+                self._started += time.perf_counter() - self._paused_at
+                self._paused_at = None
+                self._changed.notify_all()
+
+    def stop(self) -> np.ndarray | None:
+        """End the run and return the best genes so far, or None if there are none yet.
+
+        Returns within a second. A thread in the middle of a single generation or a first
+        drawing that takes longer than that ends by itself right after it.
+        """
+        self._end()
+        deadline = time.perf_counter() + STOP_SECONDS
+        for thread in self._threads:
+            thread.join(max(0, deadline - time.perf_counter()))
+        with self._changed:
+            best = _fittest(self._bests)
+        return best and best.genes
+
+    def _end(self, error: Exception | None = None) -> None:
+        """Tell every thread to finish. Only the first error is kept."""
+        with self._changed:
+            self._ended = True
+            self._error = self._error or error
+            self._changed.notify_all()
+
+    def _work(self) -> None:
+        """Advance whichever island is next, one batch at a time, until the run ends.
+
+        Sharing threads this way keeps them all busy when there are more islands than
+        threads, and when some threads are on slower cores.
+        """
+        try:
+            while True:
+                with self._changed:
+                    self._changed.wait_for(
+                        lambda: self._ended or (self._waiting and self._paused_at is None)
+                    )
+                    if self._ended:
+                        return
+                    index = self._waiting.popleft()
+                self._advance(index)
+                self._hand_back(index)
+        except Exception as error:
+            self._end(error)
+
+    def _advance(self, index: int) -> None:
+        """Create an island, or evolve it for about BATCH_SECONDS."""
+        island = self._islands[index]
+        if island is None:
+            scale = MUTATION_SCALES[index % len(MUTATION_SCALES)]
+            self._islands[index] = Island(
+                replace(self._settings, mutation_scale=scale), self._renderer, self._rngs[index]
+            )
+            return
+        # Do not run on into the next stage, where a batch of this size would take much longer.
+        batch = min(self._batches[index], min(self._goal, island.stage_end) - island.generation)
+        started = time.perf_counter()
+        island.evolve(batch)
+        elapsed = time.perf_counter() - started
+        self._batches[index] = min(
+            2 * self._batches[index], int(batch * BATCH_SECONDS / elapsed) + 1
+        )
+
+    def _hand_back(self, index: int) -> None:
+        """Publish an island's best and queue it. The last one at the goal starts migration."""
+        island = self._islands[index]
+        best = _Best(
+            island.best.copy(),
+            island.errors.min() / island.canvases[0].size,
+            island.generation,
+            max(island.canvases.shape[1:3]),
+        )
+        with self._changed:
+            self._bests[index] = best
+            self._changed.notify_all()
+            if island.generation < self._goal:
+                self._waiting.append(index)
+                return
+            self._arrived += 1
+            if self._arrived < len(self._islands):
+                return
+        if self._goal == self._settings.generations:
+            self._end()
+            return
+        # No other thread holds an island now, so this needs no lock.
+        _migrate(self._islands)
+        with self._changed:
+            self._arrived = 0
+            self._goal = min(
+                self._goal + self._settings.migration_interval, self._settings.generations
+            )
+            self._waiting.extend(range(len(self._islands)))
+            self._changed.notify_all()
+
+    def _report(self, workers: list[threading.Thread]) -> None:
+        """Send updates while the run lasts, and a last one when every island thread is done."""
+        with self._changed:
+            self._changed.wait_for(lambda: self._ended or None not in self._bests)
+        while not self._ended:
+            size = self._send_update()
+            with self._changed:
+                self._changed.wait_for(lambda: self._ended or self._paused_at is None)
+                self._changed.wait_for(
+                    lambda: self._ended or _smallest(self._bests) != size, UPDATE_SECONDS
+                )
+        for worker in workers:
+            worker.join()
+        self._send_update(finished=True)
+
+    def _send_update(self, finished: bool = False) -> int:
+        """Queue the current state, dropping the oldest update if nobody reads them.
+
+        Returns the size that every island has reached.
+        """
+        with self._changed:
+            bests = tuple(self._bests)
+            now = time.perf_counter() if self._paused_at is None else self._paused_at
+            elapsed = now - self._started
+        best = _fittest(bests)
+        if best is not None:
+            try:
+                self._similarity = float(self._scorer.score(best.genes[np.newaxis])[0])
+            except Exception as error:
+                # The reader waits for a last update, so it must arrive even now.
+                self._end(error)
+        generation = sum(best.generation for best in bests if best) // len(bests)
+        last_generation, last_elapsed = (0, 0.0) if finished else self._speed_since
+        # Around a pause, updates can be too close together to measure speed.
+        if finished or elapsed - last_elapsed >= UPDATE_SECONDS / 2:
+            self._speed = (generation - last_generation) / (elapsed - last_elapsed)
+            self._speed_since = (generation, elapsed)
+        size = _smallest(bests)
+        if self.updates.full():
+            try:
+                self.updates.get_nowait()
+            except queue.Empty:
+                pass  # read in the meantime
+        self.updates.put_nowait(
+            Update(
+                generation=generation,
+                size=size,
+                similarity=self._similarity,
+                elapsed=elapsed,
+                generations_per_second=self._speed,
+                island_genes=tuple(best and best.genes for best in bests),
+                genes=best and best.genes,
+                finished=finished,
+                error=self._error,
+            )
+        )
+        return size
+
+
+def _smallest(bests: Iterable[_Best | None]) -> int:
+    """Return the smallest canvas size, or 0 if an island has none yet."""
+    return min(best.size if best else 0 for best in bests)
+
+
+def _fittest(bests: Iterable[_Best | None]) -> _Best | None:
+    """Return the best of the islands that have one."""
+    return min(filter(None, bests), key=lambda best: best.error, default=None)
+
+
+def _migrate(islands: list[Island]) -> None:
+    """Copy each island's best over the weakest of the next island, if it is better.
+
+    All islands must be at the same generation, so that their canvases match.
+    """
+    if len(islands) == 1:
+        return
+    migrants = []
+    for island in islands:
+        best = island.errors.argmin()
+        # Copies, because with a population of 1 the best is also the one to be replaced.
+        migrants.append(
+            (island.population[best].copy(), island.errors[best], island.canvases[best].copy())
+        )
+    for index, island in enumerate(islands):
+        genes, error, canvas = migrants[index - 1]
+        weakest = island.errors.argmax()
+        if error < island.errors[weakest]:
+            island.population[weakest] = genes
+            island.errors[weakest] = error
+            island.canvases[weakest] = canvas

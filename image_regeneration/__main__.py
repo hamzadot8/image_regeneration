@@ -2,21 +2,20 @@
 
 import argparse
 import logging
+import math
 import os
 import sys
-import time
 from pathlib import Path
 
 import numpy as np
 
 from image_regeneration.config import InputError, Settings
-from image_regeneration.engine import Island
 from image_regeneration.export import save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
+from image_regeneration.islands import Run
 from image_regeneration.renderers import CpuRenderer
 
 LOG_SECONDS = 2
-BATCH_SECONDS = 0.2
 
 logger = logging.getLogger("image_regeneration")
 
@@ -49,7 +48,22 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "--generations", type=int, default=Settings.generations, help="length of the run"
     )
     parser.add_argument(
-        "--population", type=int, default=Settings.population, help="number of individuals"
+        "--islands",
+        type=int,
+        default=Settings.islands,
+        help="populations that evolve at the same time",
+    )
+    parser.add_argument(
+        "--population",
+        type=int,
+        default=Settings.population,
+        help="number of individuals on each island",
+    )
+    parser.add_argument(
+        "--migration-interval",
+        type=int,
+        default=Settings.migration_interval,
+        help="generations between copies of each island's best to the next island",
     )
     parser.add_argument(
         "--mutated-genes",
@@ -93,43 +107,54 @@ def _check_output(args: argparse.Namespace) -> None:
         raise InputError(f"Cannot write {output}: missing folder or no permission")
 
 
-def _evolve(island: Island) -> None:
-    """Run the island to the end, logging every few seconds and when the size changes."""
-    total = island.settings.generations
-
-    def log_progress() -> None:
-        logger.info(
-            "Generation %d of %d at %d px: similarity %.1f%%",
-            island.generation,
-            total,
-            max(island.renderer.target.shape[:2]),
-            island.renderer.score(island.best[np.newaxis])[0] * 100,
-        )
-
-    log_progress()
-    logged, stage = time.perf_counter(), island.renderer
-    batch = 1
-    while island.generation < total:
-        started = time.perf_counter()
-        if started - logged >= LOG_SECONDS or island.renderer is not stage:
-            log_progress()
-            logged, stage = started, island.renderer
-        island.evolve(batch)
-        elapsed = time.perf_counter() - started
-        batch = min(2 * batch, int(batch * BATCH_SECONDS / elapsed) + 1)
-    log_progress()
+def _evolve(settings: Settings, renderer: CpuRenderer) -> np.ndarray:
+    """Return the best genes of a run, logging progress. Ctrl+C ends the run early."""
+    run = Run(settings, renderer)
+    logged, size = -math.inf, 0
+    try:
+        run.start()
+        while True:
+            update = run.updates.get()
+            if update.error is not None:
+                raise update.error
+            if (
+                update.finished
+                or update.size != size
+                or update.elapsed - logged >= LOG_SECONDS
+            ):
+                logged, size = update.elapsed, update.size
+                logger.info(
+                    "Generation %d of %d at %d px: similarity %.1f%%, %d generations/s",
+                    update.generation,
+                    settings.generations,
+                    update.size,
+                    update.similarity * 100,
+                    update.generations_per_second,
+                )
+            if update.finished:
+                return update.genes
+    except KeyboardInterrupt:
+        genes = run.stop()
+        if genes is None:
+            raise
+        logger.info("Stopped early, saving the best picture so far")
+        return genes
+    finally:
+        run.stop()
 
 
 def _run(args: argparse.Namespace) -> None:
-    """Evolve one island and save its best individual."""
+    """Evolve all islands and save the best individual."""
     settings = Settings(
         block_count=args.block_count,
         resolution=args.resolution,
         min_block_px=args.min_block_px,
         max_block_fraction=args.max_block_fraction,
         colors_from_target=not args.random_colors,
+        islands=args.islands,
         population=args.population,
         generations=args.generations,
+        migration_interval=args.migration_interval,
         mutated_genes=args.mutated_genes,
         seed=args.seed,
     )
@@ -146,12 +171,11 @@ def _run(args: argparse.Namespace) -> None:
     _check_output(args)
     svg_blocks = load_svg_blocks(args.blocks) if output_type == ".svg" else []
 
-    island = Island(settings, renderer, np.random.default_rng(settings.seed))
-    _evolve(island)
+    genes = _evolve(settings, renderer)
     if output_type == ".svg":
-        save_svg(renderer, svg_blocks, island.best, output_size, args.output)
+        save_svg(renderer, svg_blocks, genes, output_size, args.output)
     else:
-        save_png(renderer, island.best, output_size, args.output)
+        save_png(renderer, genes, output_size, args.output)
     logger.info("Saved %s", args.output)
 
 
@@ -163,6 +187,9 @@ def main(argv: list[str] | None = None) -> int:
     except InputError as error:
         logger.error("Error: %s", error)
         return 1
+    except KeyboardInterrupt:
+        logger.info("Stopped, nothing was saved")
+        return 130
     return 0
 
 
