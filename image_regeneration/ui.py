@@ -3,7 +3,7 @@
 import signal
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 from typing import Literal
 
 from image_regeneration.config import InputError
@@ -14,6 +14,9 @@ from image_regeneration.session import (
     Picture,
     Previews,
     Session,
+    bends,
+    place_labels,
+    preview_gap,
     readouts,
     ticks,
 )
@@ -29,8 +32,7 @@ LINE_HEIGHT = 18  # of text on a canvas
 RING = 2  # around the best preview
 PLOT_HEIGHT = 90
 PLOT_INSET = 10  # half a slider knob, so that the chart lines up with the slider
-STEP_LABEL_WIDTH = 50
-TICK_LABEL_WIDTH = 60
+TICK_GAP = 16  # at least, between the numbers below the chart
 # The pictures come first: in a lower window, the previews go before the chart does.
 PREVIEWS_FROM = 700  # height in points of everything right of the sidebar
 CHART_FROM = 580
@@ -179,7 +181,7 @@ class Window:
         self.islands.grid(row=1, sticky="nw", pady=(GAP, 0))
         self.previews = PreviewRow(details)
         self.previews.grid(row=1, column=1, columnspan=2, sticky="ew", pady=(GAP - RING, 0))
-        self.previews.bind("<Configure>", self._measure_previews)
+        self.previews.bind("<Configure>", lambda _: self._measure_previews())
 
         self.axes = ttk.Frame(details)
         self.axes.grid(row=2, sticky="nsw", pady=(GAP + LINE_HEIGHT // 2, 0))
@@ -286,8 +288,12 @@ class Window:
         self.session.view = self.target_view.room(event.width, event.height)
         self.message.configure(wraplength=2 * event.width - GAP)
 
-    def _measure_previews(self, event: tk.Event) -> None:
-        self.session.preview_room = event.width - 2 * RING, PREVIEW_HEIGHT
+    def _measure_previews(self) -> None:
+        """Tell the session the room for previews, which is none while they are hidden."""
+        shown = self.previews.winfo_manager()
+        self.session.preview_room = (
+            (self.previews.winfo_width() - 2 * RING, PREVIEW_HEIGHT) if shown else (0, 0)
+        )
         self._refresh()
 
     def _make_room(self, height: int) -> None:
@@ -301,6 +307,7 @@ class Window:
                     widget.grid()
                 else:
                     widget.grid_remove()
+        self._measure_previews()
 
     def _poll(self) -> None:
         self.root.after(POLL_MS, self._poll)  # first, so that no error can end the polling
@@ -441,13 +448,13 @@ class PreviewRow(tk.Canvas):
             self._image = open_picture(self, previews.picture)
         self._shown = previews, size, count
         self.delete("all")
-        width, height = size
+        width, height = previews.size if previews else size
+        gap = preview_gap(width)
+        margin = RING + (gap - PREVIEW_GAP) // 2  # room for a label wider than its picture
         if previews:
-            width = (previews.picture.size[0] + PREVIEW_GAP) // len(previews.islands) - PREVIEW_GAP
-            height = previews.picture.size[1]
-            self.create_image(RING, RING, anchor="nw", image=self._image)
+            self.create_image(margin, RING, anchor="nw", image=self._image)
         for place, number in enumerate(previews.islands if previews else range(count)):
-            left = RING + place * (width + PREVIEW_GAP)
+            left = margin + place * (width + gap)
             is_best = previews is not None and number == previews.best
             if not previews:
                 self.create_rectangle(
@@ -460,7 +467,7 @@ class PreviewRow(tk.Canvas):
                 )
             elif place:
                 self.create_rectangle(
-                    left - PREVIEW_GAP,
+                    left - gap,
                     RING,
                     left,
                     RING + height,
@@ -475,7 +482,7 @@ class PreviewRow(tk.Canvas):
                 text=f"{number + 1}, best" if is_best else number + 1,
             )
         if previews:
-            left = RING + previews.islands.index(previews.best) * (width + PREVIEW_GAP)
+            left = margin + previews.islands.index(previews.best) * (width + gap)
             self.create_rectangle(
                 left - RING / 2,
                 RING / 2,
@@ -501,7 +508,7 @@ class Chart(tk.Canvas):
     def show(
         self,
         history: tuple[HistoryPoint, ...],
-        steps: dict[int, int],
+        steps: dict[int, HistoryPoint],
         moment: HistoryPoint | None,
         width: int,
     ) -> None:
@@ -527,34 +534,27 @@ class Chart(tk.Canvas):
             self.create_text(
                 right + 12, height, anchor="w", fill="systemLabelColor", text=f"{quarter / 4:.0%}"
             )
-        for generation in ticks(newest) if newest else ():
-            if x(generation) < right - TICK_LABEL_WIDTH / 2:  # clear of the percentages
+        text_width = font.nametofont("TkDefaultFont").measure
+        room = text_width(f"{newest:,}") + TICK_GAP
+        for generation in ticks(newest, max(1, min(6, int((right - left) // room)))):
+            label = f"{generation:,}"
+            if newest and x(generation) + text_width(label) / 2 < right:  # clear of percentages
                 self.create_text(
-                    x(generation),
-                    bottom + 4,
-                    anchor="n",
-                    fill="systemLabelColor",
-                    text=f"{generation:,}",
+                    x(generation), bottom + 4, anchor="n", fill="systemLabelColor", text=label
                 )
-        for step, generation in steps.items():
-            place = x(generation)
+        lines = [x(point.generation) for point in steps.values()]
+        labels = [f"Step {step}, {point.size} px" for step, point in steps.items()]
+        places = place_labels(lines, [text_width(label) for label in labels], right)
+        if None in places:
+            labels = [f"Step {step}" for step in steps]
+            places = place_labels(lines, [text_width(label) for label in labels], right)
+        for step, line, label, place in zip(steps, lines, labels, places, strict=True):
             if step > 1:
-                self.create_line(place, 0, place, bottom, fill="systemSecondaryLabelColor")
-            fits = place + STEP_LABEL_WIDTH < right
-            self.create_text(
-                place + (4 if fits else -4),
-                0,
-                anchor="nw" if fits else "ne",
-                fill="systemLabelColor",
-                text=f"Step {step}",
-            )
-        # Tk rounds to whole points. Without these, a slow rise would look like stairs.
-        points = [(x(point.generation), round(y(point.similarity))) for point in history]
-        points = [
-            point
-            for point, before in zip(points, [None, *points])
-            if before is None or point[1] != before[1] or point is points[-1]
-        ]
+                self.create_line(line, 0, line, bottom, fill="systemSecondaryLabelColor")
+            if place is not None:
+                self.create_text(place, 0, anchor="nw", fill="systemLabelColor", text=label)
+        # Tk rounds to whole points, so without `bends` a slow rise would look like stairs.
+        points = bends([(x(point.generation), round(y(point.similarity))) for point in history])
         if len(points) > 1:
             self.create_line(points, width=2, fill="systemControlAccentColor", joinstyle="round")
         if moment:

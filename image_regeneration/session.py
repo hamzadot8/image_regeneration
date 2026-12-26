@@ -28,6 +28,7 @@ PIXELS_PER_POINT = 2  # Retina; other screens scale the picture down
 TARGET_SIZE = 2048  # longest side of the target kept for showing it, or more if it evolves larger
 PREVIEW_WIDTH = 112  # at most, in points, so that wide pictures leave room for several
 PREVIEW_GAP = 10
+PREVIEW_PITCH = 64  # at least, so that the labels of narrow pictures stay apart
 SETTLE_SECONDS = 0.3  # without moving through the history, before a sharp picture is worth it
 
 logger = logging.getLogger(__name__)
@@ -52,9 +53,10 @@ class Picture(NamedTuple):
 
 
 class Previews(NamedTuple):
-    """The best of several islands next to each other, PREVIEW_GAP apart."""
+    """The best of several islands next to each other, `preview_gap` apart."""
 
     picture: Picture
+    size: tuple[int, int]  # of each one, in points
     islands: list[int]  # their numbers, from 0
     best: int  # number of the island with the best picture of all
 
@@ -170,16 +172,17 @@ class Session:
         if width == 0:
             return 0
         return min(
-            self.settings.islands, (self.preview_room[0] + PREVIEW_GAP) // (width + PREVIEW_GAP)
+            self.settings.islands,
+            (self.preview_room[0] + PREVIEW_GAP) // (width + preview_gap(width)),
         )
 
     @property
-    def steps(self) -> dict[int, int]:
-        """The generation at which each step from low to high resolution began, if several."""
+    def steps(self) -> dict[int, HistoryPoint]:
+        """The moment at which each step from low to high resolution began, if several."""
         steps = {}
         if self.history and self._smaller_sizes():
             for point in self.history:
-                steps.setdefault(self._step_at(point.size), point.generation)
+                steps.setdefault(self._step_at(point.size), point)
         return steps
 
     def look_at(self, generation: float) -> None:
@@ -469,16 +472,16 @@ class Session:
         islands = drawable[: self.preview_count]
         if best not in islands:
             islands[-1] = best
-        width, height = size
-        whole = len(islands) * (width + PREVIEW_GAP) - PREVIEW_GAP, height
+        gap = preview_gap(size[0])
+        whole = len(islands) * (size[0] + gap) - gap, size[1]
 
         def draw() -> Previews:
             pictures = _render(
                 renderer, [update.island_genes[n] for n in islands], size, PIXELS_PER_POINT
             )
-            gap = ((0, 0), (0, 0), (0, PIXELS_PER_POINT * PREVIEW_GAP), (0, 0))
-            row = np.hstack(np.pad(pictures, gap))[:, : PIXELS_PER_POINT * whole[0]]
-            return Previews(self._save(row, whole), islands, best)
+            padding = ((0, 0), (0, 0), (0, PIXELS_PER_POINT * gap), (0, 0))
+            row = np.hstack(np.pad(pictures, padding))[:, : PIXELS_PER_POINT * whole[0]]
+            return Previews(self._save(row, whole), size, islands, best)
 
         self._submit(
             draw,
@@ -551,8 +554,13 @@ def readouts(update: Update | None, generations: int) -> dict[str, str]:
     }
 
 
+def preview_gap(width: int) -> int:
+    """Return the space in points between previews of this width."""
+    return max(PREVIEW_GAP, PREVIEW_PITCH - width)
+
+
 def ticks(end: int, most: int = 6) -> list[int]:
-    """Return up to `most` round numbers from 0 to `end`, evenly spaced."""
+    """Return up to `most` round numbers from 0 to `end`, more than `end / most` apart."""
     step = next(
         step
         for power in itertools.count()
@@ -560,3 +568,39 @@ def ticks(end: int, most: int = 6) -> list[int]:
         if end // step < most
     )
     return list(range(0, end + 1, step))
+
+
+def place_labels(
+    lines: list[float], widths: list[float], right: float, gap: float = 4
+) -> list[float | None]:
+    """Return the left edge of the label beside each vertical line, from left to right.
+
+    A label goes right of its line, or else left of it, where it is clear of other labels and
+    lines. The newest lines come first. None means that there is no room.
+    """
+    places: list[float | None] = [None] * len(lines)
+    taken = [(line, line) for line in lines]
+    for index, (line, width) in reversed(list(enumerate(zip(lines, widths, strict=True)))):
+        for left in (line + gap, line - gap - width):
+            if 0 <= left <= right - width and all(
+                end + gap <= left or left + width + gap <= start for start, end in taken
+            ):
+                places[index] = left
+                taken.append((left, left + width))
+                break
+    return places
+
+
+def bends(points: list[tuple[float, int]]) -> list[tuple[float, int]]:
+    """Return the points that a line needs when heights are rounded to whole numbers.
+
+    A slow rise by single points becomes a slope instead of stairs. Before a larger jump, the
+    end of the flat part stays, or the jump would look like a slope too.
+    """
+    return [
+        point
+        for index, point in enumerate(points)
+        if index in (0, len(points) - 1)
+        or point[1] != points[index - 1][1]
+        or abs(points[index + 1][1] - point[1]) > 1
+    ]

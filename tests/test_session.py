@@ -19,7 +19,17 @@ from image_regeneration.__main__ import main
 from image_regeneration.config import Settings
 from image_regeneration.engine import Island
 from image_regeneration.islands import HistoryPoint, Update
-from image_regeneration.session import SAMPLES, Phase, Session, clock, fit, readouts, ticks
+from image_regeneration.session import (
+    SAMPLES,
+    Phase,
+    Session,
+    bends,
+    clock,
+    fit,
+    place_labels,
+    readouts,
+    ticks,
+)
 
 SETTINGS = Settings(block_count=80, resolution=96, islands=3, generations=2000)
 ENDLESS = Settings(block_count=80, resolution=96, islands=3, generations=10**9)
@@ -201,7 +211,9 @@ def test_previews_show_as_many_islands_as_fit_and_the_best(
 ) -> None:
     session = open_session()
     session.preview_room = (100, 20)
-    assert session.preview_size == (30, 20) and session.preview_count == 2
+    assert session.preview_size == (30, 20) and session.preview_count == 1
+    session.preview_room = (120, 20)
+    assert session.preview_count == 2
     session.start()
     wait(session, ready(session))
     best = [genes is session.update.genes for genes in session.update.island_genes].index(True)
@@ -210,8 +222,8 @@ def test_previews_show_as_many_islands_as_fit_and_the_best(
     assert session.previews.best == best
     assert session.previews.islands == ([0, 1] if best < 2 else [0, best])
     with Image.open(session.previews.picture.path) as picture:
-        assert picture.size == (140, 40)  # 30 + 10 + 30 points on Retina
-        for left, island in zip((0, 80), session.previews.islands):
+        assert picture.size == (188, 40)  # 30 + 34 + 30 points on Retina
+        for left, island in zip((0, 128), session.previews.islands):
             expected = session._renderer.render(
                 session.update.island_genes[island][np.newaxis], 60, 40
             )[0]
@@ -230,7 +242,11 @@ def test_steps_begin_where_the_resolution_changes(open_session: Callable[..., Se
         HistoryPoint(generation, size, 0.5, genes)
         for generation, size in ((0, 128), (10, 128), (20, 320), (30, 640), (40, 640))
     )
-    assert session.steps == {1: 0, 2: 20, 3: 30}
+    assert {step: (point.generation, point.size) for step, point in session.steps.items()} == {
+        1: (0, 128),
+        2: (20, 320),
+        3: (30, 640),
+    }
     session._renderer = SimpleNamespace(target=np.empty((64, 96, 3)))
     assert session.steps == {}  # a small run has only one step
 
@@ -469,19 +485,83 @@ def test_window_closes_during_a_run(monkeypatch: pytest.MonkeyPatch) -> None:
     window.run()
 
 
-def test_chart_of_unusual_runs() -> None:
+def test_labels_of_steps_stay_clear_of_each_other() -> None:
+    # A wide chart has room right of the lines, except for the last one at the edge.
+    assert place_labels([10, 460, 670], [90, 90, 90], 700) == [14, 464, 576]
+    # In a narrow one, the second label would run into the third, so it moves to the left.
+    assert place_labels([10, 185, 270], [42, 42, 42], 283) == [14, 139, 224]
+    # Without any room, the older labels go.
+    assert place_labels([10, 30, 50], [42, 42, 42], 100) == [None, None, 54]
+
+
+def test_line_keeps_the_end_of_a_plateau_before_a_jump() -> None:
+    plateau = [(0, 90), (1, 90), (2, 90), (3, 60), (4, 60), (5, 60)]
+    assert bends(plateau) == [(0, 90), (2, 90), (3, 60), (5, 60)]
+    slow_rise = [(0, 90), (1, 90), (2, 89), (3, 89), (4, 88), (5, 88)]
+    assert bends(slow_rise) == [(0, 90), (2, 89), (4, 88), (5, 88)]
+    assert bends([]) == [] and bends([(0, 1)]) == [(0, 1)]
+
+
+@pytest.fixture
+def root() -> Iterator[tk.Tk]:
+    """Return a hidden Tk window, or skip the test without a display."""
     try:
         root = tk.Tk()
     except tk.TclError as error:
         pytest.skip(f"No display: {error}")
     root.withdraw()
+    yield root
+    root.destroy()
+
+
+def test_chart_of_unusual_runs(root: tk.Tk) -> None:
     chart = ui.Chart(root)
     genes = np.zeros((1, 9), np.float32)
     for similarities in ((), (0.0,), (1.0, 1.0)):  # a plain target is matched at once
         history = tuple(HistoryPoint(16 + n, 128, s, genes) for n, s in enumerate(similarities))
-        chart.show(history, {1: 16} if history else {}, None, 400)
+        chart.show(history, {1: history[0]} if history else {}, None, 400)
         assert all(0 <= x <= 410 for item in chart.find_all() for x in chart.coords(item)[::2])
-    root.destroy()
+
+
+@pytest.mark.parametrize("width", [290, 325, 727, 1100])
+@pytest.mark.parametrize("newest", [900, 28_500, 160_000, 599_999, 12_345_678])
+def test_chart_labels_never_overlap(root: tk.Tk, width: int, newest: int) -> None:
+    chart = ui.Chart(root)
+    genes = np.zeros((1, 9), np.float32)
+    points = [
+        HistoryPoint(int(share * newest), size, 0.5, genes)
+        for share, size in ((0, 128), (0.64, 320), (0.95, 640), (1, 640))
+    ]
+    chart.show(tuple(points), dict(enumerate(points[:3], 1)), None, width)
+    texts = [item for item in chart.find_all() if chart.type(item) == "text"]
+    steps = [text for item in texts if (text := chart.itemcget(item, "text")).startswith("Step")]
+    assert len(steps) == 3 and all(text.endswith(" px") for text in steps) == (width > 400)
+    for index, item in enumerate(texts):
+        left, top, right, bottom = chart.bbox(item)
+        for other in texts[index + 1 :]:
+            other_left, other_top, other_right, other_bottom = chart.bbox(other)
+            assert (
+                right <= other_left
+                or other_right <= left
+                or bottom <= other_top + 2
+                or other_bottom <= top + 2
+            ), (chart.itemcget(item, "text"), chart.itemcget(other, "text"))
+
+
+def test_a_low_window_draws_no_hidden_previews() -> None:
+    try:
+        window = ui.Window()
+    except tk.TclError as error:
+        pytest.skip(f"No display: {error}")
+    window.root.withdraw()
+    window.root.update_idletasks()
+    window._make_room(ui.PREVIEWS_FROM)
+    assert window.session.preview_room[1] == ui.PREVIEW_HEIGHT
+    window._make_room(ui.PREVIEWS_FROM - 1)
+    assert window.session.preview_room == (0, 0) and window.session.preview_count == 0
+    window._make_room(ui.PREVIEWS_FROM)
+    assert window.session.preview_room[1] == ui.PREVIEW_HEIGHT
+    window.close()
 
 
 def test_an_old_tk_is_explained(
@@ -509,6 +589,8 @@ def test_formatting() -> None:
     assert ticks(3) == [0, 1, 2, 3]
     assert ticks(160_000) == [0, 50_000, 100_000, 150_000]
     assert ticks(9999) == [0, 2000, 4000, 6000, 8000]
+    assert ticks(28_500, 4) == [0, 10_000, 20_000]
+    assert ticks(599_999, 1) == [0]
     assert set(readouts(None, 100).values()) == {"–"}
     assert list(readouts(update(12345, similarity=0.98765), 160_000).values()) == [
         "98.8%",

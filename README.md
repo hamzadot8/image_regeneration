@@ -16,7 +16,7 @@ uv run python -m image_regeneration
 
 This opens the window with a sample target and blocks, so Start works right away. The first run after installing or updating compiles code for several seconds before it evolves. When the run finishes or you press Stop, choose a size and export the picture as a PNG.
 
-Below the pictures, the window shows the best picture of each island and how the similarity has improved. Move the History slider to look at an earlier picture while the run goes on, and press Back to live to return. After the run, Export saves the picture that is shown, so an earlier one if the slider points at it.
+Below the pictures, the window shows the best picture of each island and how the similarity has improved. Move the History slider to look at an earlier picture while the run goes on, and press Back to live to return. After the run, Export saves the picture that is shown, so an earlier one if the slider points at it. A low window hides the island pictures first and then the chart.
 
 ### Command line
 
