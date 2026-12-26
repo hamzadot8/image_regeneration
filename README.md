@@ -2,13 +2,23 @@
 
 A desktop app that recreates a target image out of smaller "building block" images, using a genetic algorithm.
 
-Status: early. One command evolves several populations in parallel and saves the best picture. See [PLAN.md](PLAN.md).
+Status: early. A window shows several populations evolving in parallel and exports the best picture. See [PLAN.md](PLAN.md).
 
 ## Setup
 
 Needs macOS on Apple silicon and [uv](https://docs.astral.sh/uv/). There is nothing else to install: the first `uv run` sets up Python and the libraries. Run every command from this folder.
 
 ## Run
+
+```sh
+uv run python -m image_regeneration
+```
+
+This opens the window with a sample target and blocks, so Start works right away. The first run after installing or updating compiles code for several seconds before it evolves. When the run finishes or you press Stop, choose a size and export the picture as a PNG.
+
+### Command line
+
+With arguments, the same command works without a window:
 
 ```sh
 uv run python -m image_regeneration samples/landscape.svg samples/blocks/*.svg -o picture.png
@@ -28,7 +38,7 @@ uv run python -m image_regeneration --resume -o picture.png
 
 This continues the latest run with its own images and settings, and exports a PNG or SVG, even if the original files have moved. `--output-size` is the only other option it takes. If the run was stopped or lost, it ends with the same picture as if it had never been interrupted. If it had already finished, its picture is saved again without evolving further, which is a quick way to get it at another size or as an SVG.
 
-The run is saved every 10 seconds and when it stops, to `~/Library/Application Support/image-regeneration/last-run.npz`. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
+Runs on the command line are saved every 10 seconds and when they stop, to `~/Library/Application Support/image-regeneration/last-run.npz`. Runs in the window are not saved yet. A new run replaces it at its own first save. With two runs at once, the file holds whichever saved last. Set `IMAGE_REGENERATION_DATA` to use another folder.
 
 ## Test
 

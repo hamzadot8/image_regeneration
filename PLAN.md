@@ -60,9 +60,10 @@ The CPU wins at small sizes and the GPU from about 512 px. These children have o
 | `islands` | Run all islands, migrate, pause, stop, keep the history |
 | `checkpoint` | Save the latest run to one file and load it again |
 | `export` | High-resolution PNG and SVG from genes |
-| `ui` | Tkinter window; talks to `islands` only through a bounded queue |
+| `session` | What the window shows and does, without Tk; talks to `islands` only through a bounded queue |
+| `ui` | Tkinter window; draws the session |
 
-Everything except `ui` runs without a window, through a command line entry point.
+Everything except `ui` runs without a window. The command line entry point does not use `session`.
 
 Libraries: Python 3.13, NumPy, Numba, Pillow and resvg-py. PyTorch is optional and only needed for the GPU.
 

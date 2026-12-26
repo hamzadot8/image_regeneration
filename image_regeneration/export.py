@@ -2,6 +2,8 @@
 
 import base64
 import math
+import os
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -72,3 +74,21 @@ def save_svg(
         path.write_text("\n".join(parts), encoding="utf-8")
     except OSError as error:
         raise InputError(f"Cannot write {path}: {error.strerror or error}") from error
+
+
+def check_output(output: Path, inputs: Iterable[Path]) -> None:
+    """Raise InputError for a file that cannot be written or is one of the input images."""
+    try:
+        # samefile also catches the same name in another case, which macOS treats as one file.
+        if output.exists() and any(
+            # The originals of a resumed run may be gone.
+            path.exists() and output.samefile(path)
+            for path in inputs
+        ):
+            raise InputError(f"Output would overwrite an input image: {output}")
+        if output.is_dir():
+            raise InputError(f"Cannot write {output}: it is a folder")
+    except OSError as error:
+        raise InputError(f"Cannot write {output}: {error.strerror or error}") from error
+    if not os.access(output if output.exists() else output.parent, os.W_OK):
+        raise InputError(f"Cannot write {output}: missing folder or no permission")

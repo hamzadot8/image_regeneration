@@ -12,7 +12,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 import resvg_py
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from image_regeneration.config import InputError
 
@@ -169,6 +169,8 @@ def _load_rgba(path: Path, svg_size: int) -> Image.Image:
             return upright.convert("RGBA")
     except FileNotFoundError as error:
         raise InputError(f"File not found: {path}") from error
+    except UnidentifiedImageError as error:
+        raise InputError(f"Cannot read {path}: it is not a PNG, JPG or SVG image") from error
     # Pillow reports damaged files with any of these, depending on where the damage is.
     except (
         OSError,

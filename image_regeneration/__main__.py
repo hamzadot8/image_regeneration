@@ -1,5 +1,6 @@
-"""Command line entry point.
+"""Entry point. It opens the window, or works on the command line when there are arguments.
 
+python -m image_regeneration
 python -m image_regeneration TARGET BLOCK... -o OUTPUT
 python -m image_regeneration --resume -o OUTPUT
 """
@@ -7,7 +8,6 @@ python -m image_regeneration --resume -o OUTPUT
 import argparse
 import logging
 import math
-import os
 import sys
 from functools import partial
 from pathlib import Path
@@ -16,7 +16,7 @@ import numpy as np
 
 from image_regeneration import checkpoint
 from image_regeneration.config import InputError, Settings
-from image_regeneration.export import save_png, save_svg
+from image_regeneration.export import check_output, save_png, save_svg
 from image_regeneration.images import load_blocks, load_svg_blocks, load_target
 from image_regeneration.islands import Run
 from image_regeneration.renderers import CpuRenderer
@@ -29,7 +29,8 @@ logger = logging.getLogger("image_regeneration")
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m image_regeneration",
-        description="Rebuild a target picture out of tinted, overlapping blocks.",
+        description="Rebuild a target picture out of tinted, overlapping blocks. "
+        "Without any arguments, a window opens instead.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
         allow_abbrev=False,  # a shortened --resume would get past the check below
     )
@@ -106,24 +107,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         "--seed", type=int, default=Settings.seed, help="same seed, same picture"
     )
     return parser.parse_args(argv)
-
-
-def _check_output(output: Path, inputs: list[Path]) -> None:
-    """Raise InputError for an output that cannot be saved, before a long run is wasted."""
-    try:
-        # samefile also catches the same name in another case, which macOS treats as one file.
-        if output.exists() and any(
-            # The originals of a resumed run may be gone.
-            path.exists() and output.samefile(path)
-            for path in inputs
-        ):
-            raise InputError(f"Output would overwrite an input image: {output}")
-        if output.is_dir():
-            raise InputError(f"Cannot write {output}: it is a folder")
-    except OSError as error:
-        raise InputError(f"Cannot write {output}: {error.strerror or error}") from error
-    if not os.access(output if output.exists() else output.parent, os.W_OK):
-        raise InputError(f"Cannot write {output}: missing folder or no permission")
 
 
 def _evolve(run: Run, generations: int) -> tuple[np.ndarray, bool]:
@@ -212,7 +195,8 @@ def _run(args: argparse.Namespace) -> int:
     output_size = getattr(args, "output_size", max(renderer.target.shape[:2]))
     if not 1 <= output_size <= 4096:
         raise InputError(f"Output size must be from 1 to 4096 px, got {output_size}.")
-    _check_output(args.output, [target_path, *(path for path, _ in block_files)])
+    # Before the long run, so that it is not wasted.
+    check_output(args.output, [target_path, *(path for path, _ in block_files)])
     if output_type == ".png":
         svg_blocks = []
     elif resume:
@@ -240,10 +224,17 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the command line and return its exit code."""
+    """Open the window or run the command line, and return the exit code."""
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    argv = sys.argv[1:] if argv is None else argv
+    if not argv:
+        # Imported here so that the command line works without Tk.
+        from image_regeneration.ui import Window
+
+        Window().run()
+        return 0
     try:
-        return _run(_parse_args(sys.argv[1:] if argv is None else argv))
+        return _run(_parse_args(argv))
     except InputError as error:
         logger.error("Error: %s", error)
         return 1
