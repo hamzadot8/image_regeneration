@@ -6,6 +6,7 @@ individuals that are worse than the plain background.
 """
 
 import math
+from typing import Any, NamedTuple
 
 import numpy as np
 from numba import njit
@@ -43,6 +44,19 @@ MIN_OPACITY = 0.05
 MAX_AREAS = 64
 
 
+class IslandState(NamedTuple):
+    """What an island needs to continue exactly where it was.
+
+    Canvases are redrawn from the genes. Errors cannot be summed again, because the running
+    totals differ from a fresh sum in the last digits.
+    """
+
+    generation: int
+    population: np.ndarray
+    errors: np.ndarray
+    random: dict[str, Any]  # state of the random generator
+
+
 class Island:
     """One population evolving on one CPU thread, from low to high resolution.
 
@@ -56,16 +70,17 @@ class Island:
         renderer: CpuRenderer,
         rng: np.random.Generator,
         mutation_scale: float = 1.0,
+        state: IslandState | None = None,
     ) -> None:
-        """Start from random individuals. All later randomness also comes from `rng`.
+        """Start from random individuals, or continue from an earlier `state`.
 
-        `renderer` holds the target at its final size. `mutation_scale` multiplies the size
-        of every mutation.
+        All later randomness also comes from `rng`. `renderer` holds the target at its final
+        size. `mutation_scale` multiplies the size of every mutation.
         """
         self.settings = settings
         self.mutation_scale = mutation_scale
         self.rng = rng
-        self.generation = 0
+        self.generation = state.generation if state else 0
         self._stages = [
             (
                 CpuRenderer(shrink(renderer.target, size), renderer.blocks),
@@ -78,6 +93,12 @@ class Island:
         ]
         self._stages.append((renderer, settings.generations))
         self.renderer, _ = self._stage()
+        if state:
+            rng.bit_generator.state = state.random
+            self.population = state.population.copy()
+            self._score_everyone()
+            self.errors = state.errors.copy()
+            return
         target = self.renderer.target
         self.population = np.stack(
             [
@@ -86,6 +107,15 @@ class Island:
             ]
         )
         self._score_everyone()
+
+    def state(self) -> IslandState:
+        """Return a copy of the current state."""
+        return IslandState(
+            self.generation,
+            self.population.copy(),
+            self.errors.copy(),
+            self.rng.bit_generator.state,
+        )
 
     def _stage(self) -> tuple[CpuRenderer, int]:
         """Return the current stage's renderer and the generation at which it ends."""

@@ -5,19 +5,20 @@ line and a window can both drive it. The picture for a seed does not depend on t
 timing: islands only affect each other when all of them have reached the same generation.
 """
 
+import logging
 import os
 import queue
 import threading
 import time
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 
 from image_regeneration.config import Settings
-from image_regeneration.engine import Island
+from image_regeneration.engine import Island, IslandState
 from image_regeneration.images import shrink
 from image_regeneration.renderers import CpuRenderer
 
@@ -28,6 +29,11 @@ STOP_SECONDS = 0.8
 UPDATE_SECONDS = 0.5
 SCORE_SIZE = 640  # keeps updates quick when the target is larger
 MAX_UPDATES = 10
+SAVE_SECONDS = 10
+MAX_HISTORY = 200
+MAX_HISTORY_BYTES = 64_000_000  # less than MAX_HISTORY above 8900 blocks, keeps saves quick
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -45,6 +51,27 @@ class Update:
     error: Exception | None  # what ended the run early, if anything
 
 
+class HistoryPoint(NamedTuple):
+    """The best individual at one moment of a run."""
+
+    generation: int  # average over the islands
+    size: int  # as in Update
+    similarity: float
+    genes: np.ndarray
+
+
+class RunState(NamedTuple):
+    """A moment of a run, from which it can continue.
+
+    Islands can be at different generations, but all have taken part in the same migrations.
+    """
+
+    goal: int  # generation at which the islands wait for each other next
+    elapsed: float
+    islands: Sequence[IslandState]
+    history: tuple[HistoryPoint, ...]
+
+
 class _Best(NamedTuple):
     """The best individual of an island when it last finished a batch."""
 
@@ -52,21 +79,38 @@ class _Best(NamedTuple):
     error: float  # mean square, because islands can be at different canvas sizes
     generation: int
     size: int  # longest side of the canvas
+    state: IslandState  # of the whole island
 
 
 class Run:
     """All islands of one run, on threads that leave at least one CPU core free."""
 
-    def __init__(self, settings: Settings, renderer: CpuRenderer) -> None:
-        """Prepare a run. Nothing is computed before `start`."""
+    def __init__(
+        self,
+        settings: Settings,
+        renderer: CpuRenderer,
+        state: RunState | None = None,
+        save: Callable[[RunState], None] | None = None,
+    ) -> None:
+        """Prepare a run, or the rest of one from its `state`. Nothing runs before `start`.
+
+        `save` is called on a thread of its own every SAVE_SECONDS and after the last update.
+        """
         self.updates: queue.Queue[Update] = queue.Queue(MAX_UPDATES)
+        # Best individuals at up to MAX_HISTORY moments, spread evenly over the generations so
+        # far. Any thread may read it: it is replaced, never changed.
+        self.history: tuple[HistoryPoint, ...] = state.history if state else ()
+        self.saved = state is not None  # whether there is a checkpoint of this run
         self._settings = settings
         self._renderer = renderer
         self._rngs = np.random.default_rng(settings.seed).spawn(settings.islands)
         self._islands: list[Island | None] = [None] * settings.islands
+        self._states = state.islands if state else [None] * settings.islands
+        self._save = save
         self._batches = [1] * settings.islands
         self._threads: list[threading.Thread] = []
         self._scorer = CpuRenderer(shrink(renderer.target, SCORE_SIZE), renderer.blocks)
+        self._elapsed = state.elapsed if state else 0.0  # before `start`
         self._started = 0.0
         self._similarity = 0.0
         self._speed = 0.0
@@ -77,7 +121,9 @@ class Run:
         self._bests: list[_Best | None] = [None] * settings.islands
         self._waiting = deque(range(settings.islands))  # islands that need a thread
         self._arrived = 0  # islands that reached the goal
-        self._goal = min(settings.migration_interval, settings.generations)
+        self._goal = (
+            state.goal if state else min(settings.migration_interval, settings.generations)
+        )
         self._paused_at: float | None = None
         self._ended = False
         self._error: Exception | None = None
@@ -85,19 +131,22 @@ class Run:
     def start(self) -> None:
         """Start evolving in the background."""
         with self._changed:
-            self._started = time.perf_counter()
+            now = time.perf_counter()
+            self._started = now - self._elapsed
             if self._paused_at is not None:
-                self._paused_at = self._started
+                self._paused_at = now
         workers = [
             threading.Thread(target=self._work, name=f"island-{number}")
             for number in range(
                 min(self._settings.islands, max(1, (os.process_cpu_count() or 1) - 1))
             )
         ]
-        self._threads = [
-            *workers,
-            threading.Thread(target=self._report, args=(workers,), name="progress"),
-        ]
+        progress = threading.Thread(target=self._report, args=(workers,), name="progress")
+        self._threads = [*workers, progress]
+        if self._save:
+            self._threads.append(
+                threading.Thread(target=self._keep_saving, args=(progress,), name="checkpoint")
+            )
         for thread in self._threads:
             thread.start()
 
@@ -167,6 +216,7 @@ class Run:
                 self._renderer,
                 self._rngs[index],
                 MUTATION_SCALES[index % len(MUTATION_SCALES)],
+                self._states[index],
             )
             return
         # Do not run on into the next stage, where a batch of this size would take much longer.
@@ -181,12 +231,7 @@ class Run:
     def _hand_back(self, index: int) -> None:
         """Publish an island's best and queue it. The last one at the goal starts migration."""
         island = self._islands[index]
-        best = _Best(
-            island.best.copy(),
-            island.errors.min() / island.canvases[0].size,
-            island.generation,
-            max(island.canvases.shape[1:3]),
-        )
+        best = _best_of(island)
         with self._changed:
             self._bests[index] = best
             self._changed.notify_all()
@@ -201,7 +246,10 @@ class Run:
             return
         # No other thread holds an island now, so this needs no lock.
         _migrate(self._islands)
+        bests = [_best_of(island) for island in self._islands]
         with self._changed:
+            # Together with the goal, so that a saved state is never halfway a migration.
+            self._bests = bests
             self._arrived = 0
             self._goal = min(
                 self._goal + self._settings.migration_interval, self._settings.generations
@@ -231,8 +279,7 @@ class Run:
         """
         with self._changed:
             bests = tuple(self._bests)
-            now = time.perf_counter() if self._paused_at is None else self._paused_at
-            elapsed = now - self._started
+            elapsed = self._elapsed_now()
         best = _fittest(bests)
         if best is not None:
             try:
@@ -247,6 +294,8 @@ class Run:
             self._speed = (generation - last_generation) / (elapsed - last_elapsed)
             self._speed_since = (generation, elapsed)
         size = _smallest(bests)
+        if best is not None and self._error is None:
+            self._remember(HistoryPoint(generation, size, self._similarity, best.genes))
         if self.updates.full():
             try:
                 self.updates.get_nowait()
@@ -266,6 +315,71 @@ class Run:
             )
         )
         return size
+
+    def _elapsed_now(self) -> float:
+        """Return the seconds of the run without pauses. Needs the lock."""
+        now = time.perf_counter() if self._paused_at is None else self._paused_at
+        return now - self._started
+
+    def _remember(self, point: HistoryPoint) -> None:
+        """Add a point to the history, thinning it out evenly when it is full."""
+        points = [*(old for old in self.history if old.generation < point.generation), point]
+        if len(points) > max(2, min(MAX_HISTORY, MAX_HISTORY_BYTES // point.genes.nbytes)):
+            # Drop the one that leaves the smallest gap. The first and last always stay.
+            del points[
+                min(
+                    range(1, len(points) - 1),
+                    key=lambda i: points[i + 1].generation - points[i - 1].generation,
+                )
+            ]
+        self.history = tuple(points)
+
+    def _state(self) -> RunState | None:
+        """Return the state of the run, or None before the first update."""
+        history = self.history
+        with self._changed:
+            if not history or None in self._bests:
+                return None
+            return RunState(
+                self._goal, self._elapsed_now(), [best.state for best in self._bests], history
+            )
+
+    def _keep_saving(self, progress: threading.Thread) -> None:
+        """Save regularly while the run lasts, and once more after the last update."""
+        saved = None
+        ended = False
+        while not ended:
+            with self._changed:
+                ended = self._changed.wait_for(lambda: self._ended, SAVE_SECONDS)
+            if ended:
+                progress.join()
+            state = self._state()
+            if state is None:
+                continue
+            moment = (
+                state.goal,
+                state.history[-1].generation,
+                [island.generation for island in state.islands],
+            )
+            if moment == saved:
+                continue  # paused
+            try:
+                self._save(state)
+                saved = moment
+                self.saved = True
+            except Exception as error:
+                logger.warning("Could not save the run for resuming: %s", error)
+
+
+def _best_of(island: Island) -> _Best:
+    """Return the best of an island and a copy of its state, as the island keeps changing."""
+    return _Best(
+        island.best.copy(),
+        island.errors.min() / island.canvases[0].size,
+        island.generation,
+        max(island.canvases.shape[1:3]),
+        island.state(),
+    )
 
 
 def _smallest(bests: Iterable[_Best | None]) -> int:
